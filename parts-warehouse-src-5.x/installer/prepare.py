@@ -9,7 +9,7 @@ opts.add_argument("--extras",type=Path,default=base)
 args=opts.parse_args()
 extras=args.extras.resolve()
 release=args.dist.resolve()
-assert {p.name for p in release.iterdir()}<={"TuangParts.exe","TuangParts-MCP.exe","启动好友服务.exe","_internal","使用说明.html","快速开始.txt","开源许可说明.txt","LICENSE-4.0.2","示例","cart-extension"}
+assert {p.name for p in release.iterdir()}<={"TuangParts.exe","TuangParts-MCP.exe","TuangParts-MCP-Worker.exe","启动好友服务.exe","_internal","使用说明.html","快速开始.txt","开源许可说明.txt","LICENSE-4.0.2","示例","cart-extension"}
 assert (release/"_internal"/"web"/"index.html").read_bytes()==(src/"web"/"index.html").read_bytes()
 assert (release/"_internal"/"web"/"friends.html").read_bytes()==(src/"web"/"friends.html").read_bytes()
 assert not any(release.rglob("*.sqlite"))
@@ -36,7 +36,7 @@ for pack in distributions():
         dst=target/fname
         if dst.exists() and dst.read_bytes()!=path.read_bytes():dst=target/(hashlib.sha256(str(f).encode()).hexdigest()[:7]+"-"+fname)
         shutil.copyfile(path,dst)
-notes="""TuangParts 5.2.5 协作版
+notes="""TuangParts 5.2.6 协作版
 基于提供的 TuangParts 5.0.0 源码，并复用 TuangParts 4.0.2 中的标签识别等逻辑。
 4.0.2 附带的 MIT 许可和作者署名保存在 LICENSE-4.0.2。
 此本地改造包不是上游官方发行包。原项目、各依赖、模组和识别模型的权利与许可分别归原作者。

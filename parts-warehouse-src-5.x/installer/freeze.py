@@ -1,5 +1,7 @@
 """由项目根目录的 PyInstaller spec 执行。依赖安装见 README。"""
 import shutil
+import os
+import subprocess
 from importlib.util import find_spec
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata
 
@@ -32,10 +34,14 @@ if ONEFILE:
     exe = EXE(pyz,a.scripts,a.binaries,a.datas,[],**options)
 else:
     exe = EXE(pyz,a.scripts,[],exclude_binaries=True,**options)
-    mcp = EXE(pyz,a.scripts,[],exclude_binaries=True,**{**options,"console":True,"name":"TuangParts-MCP"})
+    mcp = EXE(pyz,a.scripts,[],exclude_binaries=True,**{**options,"console":True,"name":"TuangParts-MCP-Worker"})
     coll = COLLECT(exe,mcp,a.binaries,a.datas,strip=False,upx=False,name="TuangParts")
     path = Path(DISTPATH) / "TuangParts"
     shutil.copyfile(path/"TuangParts.exe",path/"启动好友服务.exe")
+    # The tiny stdio relay has its own stable file version across application updates.
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(csc), "/nologo", "/optimize+", "/codepage:65001", "/platform:x64",
+                    "/out:" + str(path / "TuangParts-MCP.exe"), str(ROOT / "installer/McpRelay.cs")], check=True)
     # 浏览器加载的是独立的未压缩扩展，路径与桌面端「打开扩展目录」一致。
     extension = path / "cart-extension"
     extension.mkdir(exist_ok=True)

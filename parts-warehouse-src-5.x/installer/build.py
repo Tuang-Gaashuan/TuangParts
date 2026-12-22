@@ -15,6 +15,7 @@ from warehouse.app_version import VERSION
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--dist",type=Path,default=ROOT/"dist"/"TuangParts")
+    parser.add_argument("--test-output",type=Path,help="仅测试用，独立安装标识，不写快捷方式和卸载信息")
     args=parser.parse_args()
     candidates=[os.environ.get("ISCC",""),os.path.expandvars(r"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"),
                 r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"]
@@ -24,7 +25,7 @@ def main():
     dist=args.dist.resolve()
     with tempfile.TemporaryDirectory(prefix="setup-",dir=HERE) as tmp:
         stage=Path(tmp)
-        for f in ["TuangParts.exe","启动好友服务.exe","TuangParts-MCP.exe"]:
+        for f in ["TuangParts.exe","启动好友服务.exe","TuangParts-MCP.exe","TuangParts-MCP-Worker.exe"]:
             shutil.copyfile(dist/f,stage/f)
         shutil.copytree(dist/"_internal",stage/"_internal")
         suggestion=dist/"friends-site.txt"
@@ -46,9 +47,19 @@ def main():
                 shutil.copyfile(dist/f,stage/f)
         if (dist/"示例").is_dir():
             shutil.copytree(dist/"示例",stage/"示例")
-        subprocess.run([str(iscc),"/Q",f"/DVERSION={VERSION}",f"/DStage={stage}",str(HERE/"TuangParts.iss")],
+        csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        helper = stage / "LegacyMcp.exe"
+        subprocess.run([str(csc), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
+                        "/out:" + str(helper), str(HERE/"LegacyMcp.cs")], check=True)
+        flags = []
+        output = HERE/"out"/f"TuangParts-{VERSION}-Setup.exe"
+        if args.test_output:
+            args.test_output.mkdir(parents=True, exist_ok=True)
+            output = args.test_output.resolve() / "upgrade-qa.exe"
+            flags = ["/DUpgradeTest", f"/O{output.parent}", "/Fupgrade-qa"]
+        subprocess.run([str(iscc),"/Q",*flags,f"/DVERSION={VERSION}",f"/DStage={stage}",str(HERE/"TuangParts.iss")],
                        cwd=HERE,check=True)
-    print("安装包",HERE/"out"/f"TuangParts-{VERSION}-Setup.exe")
+    print("安装包",output)
 
 if __name__=="__main__":
     main()

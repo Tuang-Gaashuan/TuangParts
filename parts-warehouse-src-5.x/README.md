@@ -1,8 +1,16 @@
-# TuangParts 5.2.5
+# TuangParts 5.2.6
 
 Windows 版元件仓库和项目备料工具。基于用户提供的 5.0.0 源码，保留原有 Excel 仓库、Flask 接口、Vue 页面和 WebView2 入口，接入 4.0.2 的离线标签识别及旧包迁移能力。Windows 安装版沿用 5.0 安装标识和原目录。使用前请先关闭程序、备份原数据和设置。
 
 [使用说明与操作示例](使用说明.html) · [好友服务部署与回退](deploy/README.md)
+
+## 5.2.6 原位升级
+
+- 备份 data 和自定义仓库，保存工作并关闭桌面窗口，再运行安装包。已登记的安装版默认沿用原目录。独立好友服务如果使用同一目录，请先正常停止。
+- TuangParts-MCP.exe 保持原路径和只读授权。连接空闲 3 秒后，后台查料进程完成手头请求再退出。再次查料会自动按原目录启动新版。安装器等待已有查询结束，替换程序文件时新请求短暂等待。正常升级无需退出 Codex。
+- 首次从已识别的 5.2.4、5.2.5 安装包升级时，安装器会结束同目录内空闲的旧版只读连接。旧会话若无法查料，请重新连接。其他版本、仍在工作的程序和桌面窗口沿用 Windows 占用提示。
+- 目录版构建还会用 Windows 随附的 .NET Framework 4.x C# 编译器生成查询入口。入口文件版本独立于桌面版本，修改入口协议或实现时须同步更新 McpRelay.cs 与 TuangParts.iss 的入口版本。新协议首次替换入口时应先断开旧连接。
+- 在 Windows 运行 `python tests/upgrade_windows.py` 验证两轮升级。测试读取 release 目录里的 5.2.5 便携包，在临时目录构建独立安装包，不创建快捷方式和卸载记录。测试覆盖八个并发连接、不同目录的对照连接、升级期间的查料、撤权和数据一致性。
 
 ## 5.2.5 备料与桌面操作
 
@@ -140,7 +148,7 @@ Set-Location ..
 
 tests/run_all.py 与 tests/http_smoke.py 使用独立临时仓库。tests/two_clients.py 启动回环 HTTPS 和两个临时客户端进程，也可在命令末尾传入已构建的 TuangParts.exe 绝对路径。--self-test 会创建两个隐藏桌面窗口并验证注册和服务启停。测试不需要个人采购项目。
 
-目录版在 dist/TuangParts，含主程序、TuangParts-MCP.exe、「启动好友服务.exe」和 cart-extension。要附带帮助、示例和许可，可在运行 installer/build.py 前执行 `.venv/Scripts/python.exe installer/prepare.py`。安装器使用 Inno Setup 6，仅收录程序、运行库、扩展和列出的文档样例。请在干净的目录操作。安装器不注册常驻 Windows 服务。
+目录版在 dist/TuangParts，含主程序、TuangParts-MCP.exe、TuangParts-MCP-Worker.exe、「启动好友服务.exe」和 cart-extension。要附带帮助、示例和许可，可在运行 installer/build.py 前执行 `.venv/Scripts/python.exe installer/prepare.py`。安装器使用 Inno Setup 6，仅收录程序、运行库、扩展和列出的文档样例。请在干净的目录操作。安装器不注册常驻 Windows 服务。
 
 浏览器回归包含 tests 下的 inventory_ui、workspace_ui、navigation_ui、combined_ui、purchase_ui、join_ui、login_ui、portal_ui 和 cart_focus，分别运行对应的 .py 脚本。另运行 `node tests/cart_sources.mjs` 和 `node tests/cart_extension.cjs`。使用本机独立的 Playwright 安装，可用 PLAYWRIGHT_MODULE 指定模块路径、CHROME_BIN 指定桌面测试浏览器、TP_CHROMIUM 指定支持扩展的 Chromium。扩展测试使用临时配置与合成页面。
 

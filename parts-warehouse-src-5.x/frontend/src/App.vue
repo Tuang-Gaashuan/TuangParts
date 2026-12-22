@@ -328,7 +328,7 @@ onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus
       </div>
       <nav class="nav-end">
         <button aria-label="最近操作" title="最近操作" @click="state.recentOpen=true;mobile=false"><svg class="ic"><use href="#i-undo"/></svg><span>最近操作</span></button>
-        <button aria-label="设置" title="设置 (Ctrl + ,)" aria-keyshortcuts="Control+, Meta+," @click="state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>5.2.5</small></button>
+        <button aria-label="设置" title="设置 (Ctrl + ,)" aria-keyshortcuts="Control+, Meta+," @click="state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>5.2.6</small></button>
       </nav>
       <div class="rail-drag" @pointerdown="resize" title="拖动或用左右方向键调整导航宽度" tabindex="0" role="separator"
         aria-label="导航宽度" aria-orientation="vertical" aria-valuemin="187" aria-valuemax="300" :aria-valuenow="width"></div>

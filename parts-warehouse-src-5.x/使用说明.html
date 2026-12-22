@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>TuangParts 5.2.5 · 使用说明</title>
+<title>TuangParts 5.2.6 · 使用说明</title>
 <style>
 *{box-sizing:border-box}html{scroll-padding-top:24px}body{margin:0;background:#f5f7f3;color:#183734;font:15px/1.85 "Segoe UI","Microsoft YaHei UI",sans-serif;overflow-wrap:anywhere}
 main{max-width:1200px;margin:auto;display:grid;grid-template-columns:216px minmax(0,1fr);gap:6%;padding:0 4%}
@@ -17,15 +17,15 @@ table{width:100%;border-spacing:0;border-collapse:collapse;text-align:left;font-
 </style></head>
 <body><main id="top">
 <aside><div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#a4e4c7"/><path d="M7 9h18M16 9v15M8 15h3v6m13-6h-3v6" stroke="#123c35" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg><strong>TuangParts</strong></div>
-<small>5.2.5　/　Windows x64</small>
+<small>5.2.6　/　Windows x64</small>
 <nav aria-label="说明目录">
 <a href="#start"><i>01</i>开始使用</a><a href="#stock"><i>02</i>入库与归类</a><a href="#project"><i>03</i>项目核料</a><a href="#pricing"><i>04</i>购物车核价</a><a href="#calc"><i>05</i>补量试算</a><a href="#share"><i>06</i>设置共享</a><a href="#pickup"><i>07</i>领用与对账</a><a href="#restore"><i>08</i>备份与排查</a></nav>
 <small>离线手册 · 图片可点开放大<br>示例截图含早期界面，库存和价格为演示数据</small></aside>
 <article>
-<header><small>TuangParts　/　5.2.5 使用说明</small><h1>从查到一颗料，到配齐一块板</h1><p>跟着稳压小板的例子核库存、算缺口，再试一次降价失券时的补量。也可以直接跳到好友共享，设置谁能查料、谁能拿料。</p>
+<header><small>TuangParts　/　5.2.6 使用说明</small><h1>从查到一颗料，到配齐一块板</h1><p>跟着稳压小板的例子核库存、算缺口，再试一次降价失券时的补量。也可以直接跳到好友共享，设置谁能查料、谁能拿料。</p>
 <svg viewBox="0 0 220 180" aria-hidden="true"><g fill="none" stroke="#96efcd" stroke-width="3"><rect x="75" y="45" width="80" height="80" rx="12"/><rect x="88" y="58" width="54" height="54" rx="7"/><path d="M75 65H42L9 32M75 86H18M75 106H52l-29 29M95 45V7M115 45V18l19-19M135 45V31l30-30M155 65h26l19-19M155 85h65M155 105h26l25 25M95 125v17l-26 26M115 125v55M135 125v17l30 30"/><circle cx="18" cy="86" r="6"/><circle cx="23" cy="135" r="6"/><circle cx="95" cy="7" r="6"/></g></svg></header>
 <section id="start"><h2><span>01</span>打开原仓库</h2>
-<p>原用户先退出程序，备份安装目录里的 <code>data</code> 和自定义数据目录，再把安装包指向原位置。便携版要完整解压，双击 <code>TuangParts.exe</code>。同一份实物库存只保留一个日常写入入口。</p>
+<p>升级前保存工作并关闭桌面窗口，备份安装目录里的 <code>data</code> 和自定义数据目录，再运行安装包，核对原安装位置。后台查料会自动等待升级完成，通常无需退出 Codex。首次升级后，若旧会话无法查料，请重新连接。便携版要完整解压，双击 <code>TuangParts.exe</code>。同一份实物库存只保留一个日常写入入口。</p>
 <p>在空的个人仓库中打开「设置 → 数据管理」，可以从游客仓库复制。已登录共享站个人账号时，也可以验证旧本机账号。先核对预览中的原仓库、目标账号和行数，再确认。只复制库存、未分类与 BOM，原仓库保留。项目预留、常备料阈值、账本和共享关系等仍留在原处。已有业务数据的仓库请用数据包预览合并。</p>
 <p>按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 打开设置。侧栏可用上下方向键选项、回车进入，弹窗内按 <kbd>Tab</kbd> 切换控件，按 <kbd>Esc</kbd> 逐层关闭。界面跟随系统减少动态效果设置。</p>
 <p>工作台可以看库存、低库存提醒、项目缺口和最近出入库。按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 搜索型号、品牌、封装或库位。点左上角菜单折叠导航，拖动侧栏右边缘调整宽度。</p>
@@ -92,7 +92,7 @@ table{width:100%;border-spacing:0;border-collapse:collapse;text-align:left;font-
 <details><summary>好友看不到我刚入库的物料</summary><p>检查是否在原仓库登录、该物料是否已归类、是否还有未预留的可用数。再检查好友范围和共享站连接，刷新「我的云库存」。仅开启私有同步不会自动授权好友。</p></details>
 <details><summary>开启网页还需要运行「启动好友服务.exe」吗？</summary><p>已配对常在线共享站时无需另开服务。独立的好友服务启动器适合局域网。局域网邀请和公网邀请对应不同的实例，请使用同一服务地址。</p></details>
 <details><summary>扩展提示「本次未更新」怎么办？</summary><p>刷新商城购物车，检查勾选种数、用券状态、数量及结算合计。自定义下载路径时注意不要选到上次的同名文件。若此前已输入金额，手动点「读取购物车」复核。</p></details>
-</section><footer>TuangParts 5.2.5 · 2026 年 12 月　<a href="#top">返回顶部</a>　内置图示使用临时测试仓库。</footer>
+</section><footer>TuangParts 5.2.6 · 2026 年 12 月　<a href="#top">返回顶部</a>　内置图示使用临时测试仓库。</footer>
 </article></main>
 <dialog aria-label="放大图片"><button type="button">关闭　×</button><img alt=""></dialog>
 <script>
