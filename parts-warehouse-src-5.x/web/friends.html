@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TuangParts · 好友服务</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fb;font:14px/1.65 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#16243a}main{max-width:850px;margin:auto;padding:30px}header,section>div,.top,.row{display:flex;align-items:center;gap:13px}header{justify-content:space-between;margin-bottom:20px}h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:16px;margin-bottom:10px}p,small{color:#596a82;font-size:13px}section{background:#fff;border:1px solid #dae1eb;border-radius:12px;padding:19px 22px;margin:14px 0}
+#led{font-size:13px;display:flex;align-items:center;gap:6px;border:1px solid #dae1eb;padding:4px 11px;border-radius:16px;background:white}#led:before{content:"";width:7px;height:7px;background:#9eadbf;border-radius:50%}#led.active:before{background:#079469}
+label{font-size:13px;color:#485972;display:block;flex:1;margin:8px 0 10px}input,select,textarea,button{background:white;font:inherit;border:1px solid #dae1eb;border-radius:7px;color:inherit;padding:8px 11px;min-width:0}input,select,textarea{display:block;width:100%;margin-top:5px}textarea{resize:none;overflow-wrap:anywhere;word-break:break-all}button{font-size:13px;white-space:nowrap;cursor:pointer}button:hover{border-color:#255ee7;color:#255ee7}button.primary{background:#255ee7;color:#fff;border:1px solid #255ee7;min-width:106px}button.primary:hover{background:#114cc6}button:disabled{opacity:.55;cursor:not-allowed}
+#go{align-self:end;margin-bottom:10px}section>div.row{align-items:end}section>div.row button{margin-bottom:10px}small{display:block;overflow-wrap:anywhere}#msg{color:#986111;margin:9px 0}
+.top b{color:white;background:#255ee7;border-radius:9px;padding:7px;font:700 17px/1.2 "Segoe UI",sans-serif}.danger{color:#b33a35;border-color:#ffdad8;background:#fff3f2}
+#invite,#url{font-family:Consolas,monospace;color:#17243a;font-size:14px}#tips{font-size:13px;line-height:1.9}#url{line-height:1.45}
+@media(max-width:620px){main{padding:16px}section{padding:15px}.top{gap:9px}h1{font-size:19px}.row{gap:8px}section>div{flex-wrap:wrap}button{padding:8px}}
+</style></head>
+<body><main>
+<header><div class="top"><b>TP</b><h1>好友服务</h1></div><span id="led">尚未启动</span></header>
+<section>
+<h2>在本机创建好友共享服务</h2>
+<p>在常开的电脑上选择双方能访问的私网地址。服务只接收账号、共享记录和获准共享的库存。</p>
+<div class="row">
+<label>监听地址<select id="addr"></select></label><label style="flex:0 0 105px">端口<input id="port" min="1024" max="65535" type="number" value="17870"></label>
+<button class="primary" id="go" disabled>启动服务</button></div>
+<p id="msg" role="status"></p>
+</section>
+<section id="connection" hidden>
+<div style="justify-content:space-between"><h2>发给好友的连接信息</h2><button id="both">复制完整邀请</button></div>
+<div class="row"><label>服务地址（含证书指纹）<textarea readonly rows="2" id="url"></textarea></label><button data-key="url">复制地址</button></div>
+<div class="row"><label>注册邀请码<input readonly id="invite"></label><button data-key="invite">复制邀请码</button></div>
+<p>仅将这两项私下发给信任的好友。请勿分享服务目录、数据库或私钥。</p>
+</section>
+<section><h2>如何一起使用</h2>
+<div id="tips">1. 双方打开 TuangParts，在登录页选「连接好友服务」。<br>
+2. 填入同一地址和邀请码，各自注册一个账号。成功后再次登录只需地址、账号和密码。<br>
+3. 在「好友共享 → 好友」交换好友码。默认仅开放共享箱，可按人设置库存权限。<br>4. 本人下线后，服务仍提供授权清单。关闭服务后，已获准的只读副本最多保留 24 小时。</div>
+</section>
+<small id="folder"></small>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let active=false;
+function draw(s){
+ if(s.error){$("msg").textContent=s.error;return}
+ active=s.active;
+ $("led").className=active?"active":"";
+ $("led").textContent=active?"正在运行":"尚未启动";
+ $("connection").hidden=!active;
+ $("url").value=s.url;$("invite").value=s.invite;
+ const prev=$("addr").value;
+ $("addr").replaceChildren(...s.addresses.map(ip=>new Option(ip+(ip==="127.0.0.1"?" · 仅本机":""),ip)));
+ if(s.addresses.includes(prev))$("addr").value=prev;
+ $("port").disabled=$("addr").disabled=active;
+ $("go").textContent=active?"停止服务":"启动服务";
+ $("go").className=active?"danger":"primary";
+ $("folder").textContent="服务数据保存在 "+s.folder;
+ $("msg").textContent=$("addr").value==="127.0.0.1"?"此地址只供本机访问。要跨设备使用，请连接同一可信局域网并选择对应地址。":active?"关闭窗口会停止服务。下次请从相同文件夹启动。":"服务只监听所选网卡。请勿将端口映射到公网。";
+}
+$("addr").onchange=()=>{$("msg").textContent=$("addr").value==="127.0.0.1"?"仅本机可访问。":"服务只监听所选网卡。请勿将端口映射到公网。"};
+$("go").onclick=async()=>{
+ $("go").disabled=true;
+ $("msg").textContent=active?"正在停止服务…":"正在准备证书和服务…";
+ try{draw(active?await window.pywebview.api.stop():await window.pywebview.api.start($("addr").value,$("port").value))}
+ catch{$("msg").textContent="启动失败，请检查程序目录或更换端口。"}
+ finally{$("go").disabled=false}
+};
+$("both").onclick=async()=>{
+ const value="好友服务地址\n"+$("url").value+"\n注册邀请码\n"+$("invite").value;
+ try{await navigator.clipboard.writeText(value)}
+ catch{
+   const field=document.createElement("textarea");field.value=value;document.body.append(field);field.select();
+   const ok=document.execCommand("copy");field.remove();
+   if(!ok){$("msg").textContent="请分别复制地址与邀请码。";return}
+ }
+ $("msg").textContent="邀请已复制。在主程序「连接好友服务」的地址栏粘贴即可。请仅私发给受信任的好友。"
+};
+for(const b of document.querySelectorAll("[data-key]"))b.onclick=async()=>{
+ const v=$(b.dataset.key);v.select();
+ try{await navigator.clipboard.writeText(v.value)}catch{if(!document.execCommand("copy")){$("msg").textContent="已选中，请按 Ctrl+C 复制。";return}}
+ const t=b.textContent;b.textContent="已复制";setTimeout(()=>b.textContent=t,1400)
+};
+window.addEventListener("pywebviewready",async()=>{draw(await window.pywebview.api.status());$("go").disabled=false});
+</script></body></html>

@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.ico binary
+*.zip binary
+web/index.html linguist-generated=true
+community/portal/** linguist-generated=true

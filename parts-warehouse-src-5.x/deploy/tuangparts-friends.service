@@ -1,0 +1,41 @@
+[Unit]
+Description=TuangParts Friends
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=tuangfriends
+Group=tuangfriends
+WorkingDirectory=/opt/tuangparts-friends/current
+ExecStart=/opt/tuangparts-friends/current/venv/bin/python -B -m community.public
+EnvironmentFile=/etc/tuangparts-friends/service.conf
+StateDirectory=tuangparts-friends
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+IPAddressAllow=localhost
+IPAddressDeny=any
+MemoryMax=768M
+TasksMax=48
+LimitNOFILE=1024
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
