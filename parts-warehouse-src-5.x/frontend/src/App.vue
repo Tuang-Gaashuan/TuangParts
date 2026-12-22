@@ -5,6 +5,8 @@ import {state,go,uiGet,uiSet,answer,needLogin,inventory,toast,setProfile} from "
 import {get,DESKTOP} from "./api.js";
 import {social,loadCart,flushCart,loadSocial,pollSocial,actionsCount,expireSocial} from "./flows.js";
 import {applyLook} from "./theme.js";
+import {version} from "../package.json";
+import {startUpdateChecks, stopUpdateChecks, updateState} from "./appUpdater.js";
 import QuickSearch from "./components/QuickSearch.vue";
 import SharedPart from "./components/SharedPart.vue";
 import {checkMarket,resetMarket,openMarket} from "./market.js";
@@ -25,6 +27,7 @@ import RecentOps from "./components/RecentOps.vue";
 import Settings from "./components/Settings.vue";
 import Account from "./components/Account.vue";
 import Modal, {topDialog, trapTab} from "./components/Modal.vue";
+import "./styles/controls.css";
 const PAGES={market:Market,assistant:Assistant,home:Home,browse:Browse,search:Search,intake:Intake,outbound:Outbound,boms:BomLists,lowstock:LowStock,brands:Brands,purchase:Purchase,ledger:Ledger,friends:Friends};
 const NAV=[
   ["仓库",[["home","工作台","workspace"],["browse","元件库存","grid"],["intake","入库","box-in"],["lowstock","补货提醒","alert"],["ledger","出入账本","receipt"]]],
@@ -139,8 +142,13 @@ function key(e){
 async function loadSettings(){
  try{ state.settings=(await get("/api/settings")).settings; applyLook(state.settings) }catch{}
 }
+let lowSeq=0;
 async function low(){
- try{state.lowCount=(await get("/api/lowstock",null,{quiet:true})).items.length}catch{}
+ const id=++lowSeq,profile=state.profileVersion;
+ try{
+   const {pending}=await get("/api/lowstock",null,{quiet:true});
+   if(id===lowSeq&&profile===state.profileVersion)state.lowCount=pending;
+ }catch{}
 }
 const opening=ref(true),reconnecting=ref(false),restoreError=ref("");
 let retryTimer, retryDelay=4000;
@@ -239,6 +247,7 @@ watch(()=>state.profileVersion,()=>{
 let shareTimer,marketTimer;
 function marketJump(){openMarket(state.marketNotice?.tab||"matches")}
 watch(()=>[state.cartVersion,state.dataVersion],()=>{if(opening.value)return;clearTimeout(marketTimer);marketTimer=setTimeout(()=>checkMarket(true),3500)});
+watch(()=>state.cartVersion,()=>{if(!opening.value)low()});
 watch(()=>state.dataVersion,()=>{
  if(opening.value)return;
  low();clearTimeout(shareTimer);
@@ -274,6 +283,7 @@ function pollCloud(){
  else if(state.device?.setup&&cloudTicks%4===0)syncPaired();
 }
 onMounted(()=>{
+ startUpdateChecks();
  document.addEventListener("pointerdown",dismissNotice,true);
  document.addEventListener("keydown",dismissNotice,true);
  compactScreen.addEventListener("change",screenChanged);
@@ -284,6 +294,7 @@ onMounted(()=>{
  cloudInterval=setInterval(pollCloud,8000);
 });
 onBeforeUnmount(()=>{
+ stopUpdateChecks();
  document.removeEventListener("pointerdown",dismissNotice,true);
  document.removeEventListener("keydown",dismissNotice,true);
  compactScreen.removeEventListener("change",screenChanged);
@@ -328,7 +339,9 @@ onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus
       </div>
       <nav class="nav-end">
         <button aria-label="最近操作" title="最近操作" @click="state.recentOpen=true;mobile=false"><svg class="ic"><use href="#i-undo"/></svg><span>最近操作</span></button>
-        <button aria-label="设置" title="设置 (Ctrl + ,)" aria-keyshortcuts="Control+, Meta+," @click="state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>5.2.6</small></button>
+        <button aria-label="设置" :title="updateState.available?'有新版本，查看更新':'设置 (Ctrl + ,)'" aria-keyshortcuts="Control+, Meta+,"
+          :class="{'update-ready':updateState.available}" :aria-description="updateState.available?'有新版本可用':undefined"
+          @click="state.settingsTab=updateState.available?'about':'path';state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>{{version}}</small></button>
       </nav>
       <div class="rail-drag" @pointerdown="resize" title="拖动或用左右方向键调整导航宽度" tabindex="0" role="separator"
         aria-label="导航宽度" aria-orientation="vertical" aria-valuemin="187" aria-valuemax="300" :aria-valuenow="width"></div>

@@ -4,6 +4,23 @@ import {post,DESKTOP} from "./api.js"
 export const native=(action,payload={},opt)=>post("/api/market/desktop",{...payload,action},opt)
 export const money=n=>n==null?"—":"¥"+(Number(n)/100).toFixed(2)
 export const shortMoney=n=>"¥"+(Number(n)/100).toFixed(2).replace(/\.00$/,"")
+export function purchaseTotals(lines=[]){
+  const requested=lines.reduce((sum,row)=>sum+row.requested,0)
+  const actual=lines.reduce((sum,row)=>sum+row.actual,0)
+  return {requested,actual,extra:actual-requested}
+}
+export function topupRisk({priceRisk:r,simulatedGapCents},dropPercent){
+  const notes=[]
+  if(r){
+    const diff=r.payChangeCents
+    const cost=diff>0?"比不加量多付 "+money(diff):diff<0?"仍比不加量少付 "+money(-diff):"与不加量持平"
+    notes.push("再降 "+r.dropPercent+"% 时差 "+money(r.gapCents)+"，失券后"+cost+"。")
+  }
+  if(simulatedGapCents&&dropPercent!==r?.dropPercent){
+    notes.push("再降 "+dropPercent+"% 时差 "+money(simulatedGapCents)+(r?"。":"，可能失券。"))
+  }
+  return notes.join("")
+}
 export function openMarket(tab="matches"){
   go("market",{marketTab:tab,marketJump:(state.marketJump||0)+1,marketNotice:null})
 }

@@ -3,7 +3,7 @@
 from flask import Blueprint, request
 
 from api import body, ctx, fail, ok
-from warehouse import category_match, ai_fill, brands, inventory, llm, order_ai, parse
+from warehouse import category_match, ai_fill, brands, inventory, llm, order_ai, order_import, parse
 
 bp = Blueprint("intake", __name__)
 
@@ -28,25 +28,23 @@ def do_parse():
         if request.form.get("mode")=="mapped":
             import json
             return parsed(parse.parse_columns(raw,filename,json.loads(request.form["mapping"])))
-        return parsed(parse.parse_excel(raw,filename,c.ai if request.form.get("mode") == "ai" else None))
+        return parsed(parse.parse_excel(raw,filename,c.ai if request.form.get("mode") == "ai" else None,
+                                        bom=request.form.get("purpose") == "bom"))
     b = body()
     if b.get("source") == "orders":
-        orders = b.get("orders") or []
-        kept = [o for o in orders if str(o.get("title") or "").strip()]
+        kept = order_import.annotate(c.data_dir, b.get("orders") or [])
         items, notes, modes = [], set(), set()
         for i in range(0,len(kept),order_ai.MAX_ITEMS):
             batch = kept[i:i+order_ai.MAX_ITEMS]
-            res = order_ai.classify(batch,c.ai if b.get("mode")=="ai" else None)
-            items.extend(order_ai.to_intake(batch,res.get("results") or []))
-            notes.add(res.get("note", ""))
+            requested_ai = b.get("mode") == "ai"
+            active = [dict(o, title=order_import.display_title(o)) for o in batch if not o["blocked"]]
+            res = order_ai.classify(active, c.ai if requested_ai else None)
+            results = iter(res["results"])
+            verdicts = [next(results) if not o["blocked"] else {"name": order_import.display_title(o)} for o in batch]
+            items.extend(order_ai.to_intake(batch, verdicts))
+            if requested_ai and active:
+                notes.add(res.get("note", ""))
             modes.add(res.get("source"))
-        from warehouse.workspace import read
-        receipts = read(c.data_dir).get("receipts", {})
-        for it, o in zip(items,kept):
-            if it["receipt_id"] in receipts:
-                it.update(stock=False, reason="此订单行已入库", duplicate=True)
-            elif o.get("status") not in ("已签收","交易成功","待评价"):
-                it.update(stock=False, reason="请确认实际收货后再勾选")
         return parsed(dict(items=items, dropped_nc=0, mode="ai" if modes=={"ai"} else "rule",
                   note="，".join(x for x in notes if x)))
     text = str(b.get("text") or "")
@@ -66,8 +64,8 @@ def do_parse():
 def commit():
     b = body()
     c = ctx()
-    if b.get("source") == "orders" and any(not x.get("receipt_id") for x in b.get("items",[])):
-        return fail("订单缺少明细编号，请重新读取")
+    if b.get("source") == "orders":
+        order_import.validate(b.get("items") or [])
     if b.get("source") == "ocr":
         from warehouse.util import units
         for it in b.get("items") or []:

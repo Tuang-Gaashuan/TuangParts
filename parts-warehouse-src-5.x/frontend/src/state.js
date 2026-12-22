@@ -7,7 +7,7 @@ export const state = reactive({
   session: "", user: null, authJoin: false, socialFailed:"", profileVersion: 0, cartVersion: 0,
   sharedOffer: null, stockScope: "both",
   friendsQuery: "", shareItem:null, borrowItem:null, borrowBinding:null, bom:null, receipt:null, targetKey:null,
-  page: "home",
+  page: "home", intakeTab:"",
   group: "", groupRoute:0, sub: "",            // 浏览页当前打开的子分类
   toast: null,        // {text, kind}
   recentOpen: false,
@@ -65,7 +65,7 @@ export function setProfile(account = {}, dest = "home") {
   clearTimeout(timer);
   Object.assign(state, {session:account.session||"", user:account.user||null, page:dest,
     profileVersion:state.profileVersion+1, authOpen:false, authJoin:false, socialFailed:"", authReturn:"", inbox:null, settings:null,
-    sharedOffer:null, stockScope:"both",
+    sharedOffer:null, stockScope:"both", intakeTab:"",
     friendsQuery:"", friendsTab:"find", friendSource:"", shareItem:null, borrowItem:null, borrowBinding:null, bom:null, receipt:null, targetKey:null, sub:"",
     toast:null, recentOpen:false, settingsOpen:false, group:"",groupRoute:0,q:"", cart:[], cartVersion:0, cartReady:false,
     cartBusy:false, cartDirty:false, cartConflict:false, cartLabel:"", lowCount:0});

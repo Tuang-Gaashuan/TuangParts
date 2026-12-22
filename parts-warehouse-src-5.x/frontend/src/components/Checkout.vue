@@ -1,15 +1,16 @@
 <script setup>
 import { computed, nextTick, ref } from "vue"
 import { post, upload } from "../api.js"
-import { money, shortMoney } from "../market.js"
+import { money, shortMoney, topupRisk } from "../market.js"
 import { toast } from "../state.js"
 import Modal from "./Modal.vue"
 import CartPlan from "./CartPlan.vue"
 import CartReader from "./CartReader.vue"
 
-const props = defineProps({ initial: { type: Object, required: true }, batch: Array, title: String })
+const props = defineProps({ initial: { type: Object, required: true }, batch: Array, title: String, couponConflicts: Function })
 const emit = defineEmits(["close", "apply"])
 const quote = ref(props.initial)
+const conflicts = computed(() => props.couponConflicts?.(quote.value) || [])
 const original = ref(props.initial)
 const preview = ref(false)
 const draft = ref(makeDraft(props.initial.lines))
@@ -222,6 +223,11 @@ function close(){if(!busy.value)emit("close")}
   </section>
   <section class="checkout-results" ref="results" aria-live="polite">
    <div v-if="dirty" class="hint">{{preview ? '等待读取改量后的购物车。' : '金额或条件已改动，点击「重新核价」查看结果。'}}</div>
+   <template v-else-if="conflicts.length">
+    <p>{{mode}} · 券前小计 <b>{{money(quote.subtotalCents)}}</b></p>
+    <p v-for="(name,i) in conflicts" :key="i" class="warn">{{name}} · 这张券也出现在其他批次，只能抵扣一次。</p>
+    <p class="hint">请选一批用券。其余批次填入相关商品的券前小计，勾选「不计券」后重新核价。</p>
+   </template>
    <template v-else>
     <div class="checkout-pay"><span>{{mode}} · 券后估计<b>{{money(quote.payCents)}}</b></span>
       <span v-if="quote.enteredCount" :class="quote.payChangeCents>0?'warn':''">历史 {{money(quote.historical.payCents)}}<strong>{{diff(quote.payChangeCents)}}</strong></span>
@@ -245,7 +251,9 @@ function close(){if(!busy.value)emit("close")}
     <p v-if="quote.replan && alternatives.length" class="hint">其他单项选择，不能与自动配单叠加。</p>
     <div v-for="x in alternatives" :key="x.key+x.code" class="add-option">
      <b>{{x.code}} 加 {{x.extraQty}} 件，预计少付 {{money(x.reduceCents)}}</b>
-     <small>增至 {{x.actual}} 件，券后 {{money(x.payCents)}}，超门槛 {{money(x.marginCents)}}。{{priceLabel(x)}}。</small>
+     <small>增至 {{x.actual}} 件，券后 {{money(x.payCents)}}，{{x.kind==='tier'?'进入更低单价阶梯':'超门槛 '+money(x.marginCents)}}。{{priceLabel(x)}}。</small>
+     <small class="warn" v-if="x.lost?.length">少用 {{x.lost.length}} 张原券，已计入比较。</small>
+     <small class="warn" v-if="x.priceRisk||x.simulatedGapCents">{{topupRisk(x,quote.dropPercent)}}</small>
      <small class="warn" v-if="!x.reachesShippingAmount">补量后的实付未达 9.90 元，请比较运费。</small>
     </div>
     <template v-if="quote.scenarios.length">

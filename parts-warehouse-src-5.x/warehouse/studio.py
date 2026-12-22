@@ -1,6 +1,5 @@
 """通过 PartsStudio 官方随包 CLI 对接。只访问选择的本机安装，不读取或复制其凭据。"""
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -8,36 +7,40 @@ import tempfile
 from uuid import uuid4
 
 from warehouse.util import units
-
-
-def home(c):
-    path = c.settings.get("studio_dir") or os.environ.get("PARTS_STUDIO_HOME")
-    hint = Path(c.app_dir) / "parts-studio.txt"
-    if not path and hint.exists():
-        path = hint.read_text(encoding="utf-8-sig").strip()
-    if not path:
-        raise ValueError("请在采购页选择 PartsStudio 软件目录")
-    base = Path(path).resolve()
-    if not (base / "launcher.mjs").is_file() or not (base / "runtime/node.exe").is_file() or not (base / "skills/parts-workbench-shopping/scripts/call.mjs").is_file():
-        raise ValueError("未找到 PartsStudio 的随包接口，请选择含 launcher.mjs 的目录")
-    return base
+from warehouse.studio_install import home, release_info, identity, start, CALL
 
 
 def call(base, tool_name, **payload):
-    args = [str(base / "runtime/node.exe"), str(base / "skills/parts-workbench-shopping/scripts/call.mjs"),
-            "--home",str(base),"--name",tool_name]
+    base = Path(base)
+    args = [str(base / "runtime/node.exe"), str(base / CALL), "--home", str(base), "--name", tool_name]
     with tempfile.TemporaryDirectory(prefix="parts-bridge-") as folder:
         p = Path(folder) / "args.json"
         p.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf8")
+        for attempt in range(2):
+            try:
+                output = subprocess.run(args+["--args",str(p)],cwd=base,timeout=50,
+                                        creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
+                                        capture_output=True,encoding="utf8",errors="replace")
+            except subprocess.TimeoutExpired as e:
+                raise ValueError("工作台未及时响应，请核对项目状态再重试") from e
+            except OSError as e:
+                raise ValueError("无法调用 PartsStudio 随包接口，请检查软件目录") from e
+            if not output.returncode:
+                break
+            error = (output.stderr or "请启动 PartsStudio 并检查外部 Agent 接入").strip()[:240]
+            # 只为可安全重试的读取请求唤起工作台。写入超时不能自动重放。
+            if (attempt == 0 and tool_name in {"get_capabilities", "get_data_status", "list_projects",
+                    "search_components", "get_part_details", "analyze_bom_quotes"}
+                    and any(v in error for v in ("请先启动这份配单工作台", "工作台未连接", "请先启动工作台"))):
+                start(base)
+                continue
+            raise ValueError(error)
         try:
-            output = subprocess.run(args+["--args",str(p)],cwd=base,timeout=50,
-                                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
-                                    capture_output=True,encoding="utf8",errors="replace")
-        except subprocess.TimeoutExpired as e:
-            raise ValueError("工作台未及时响应，请核对项目状态再重试") from e
-        if output.returncode:
-            raise ValueError((output.stderr or "请启动 PartsStudio 并检查外部 Agent 接入")[:240])
-        data = json.loads(output.stdout)
+            data = json.loads(output.stdout)
+        except ValueError as e:
+            raise ValueError("工作台返回异常，请检查版本和外部 Agent 接入") from e
+        if not isinstance(data, dict):
+            raise ValueError("工作台未返回预期的结果")
         if data.get("status") in ("unsupported","error","failed","rejected") or data.get("error"):
             raise ValueError(str(data.get("message") or data.get("error") or data["status"])[:240])
         return data
@@ -58,7 +61,12 @@ def _details(base, codes):
     parts = {}
     for i in range(0,len(codes),40):
         batch = codes[i:i+40]
-        parts.update({p["code"]:p for p in call(base,"get_part_details",codes=batch)["parts"]})
+        # 工作台会给未收录的编码返回 {code, error} 占位行，不能当作商品继续核价。
+        for p in call(base,"get_part_details",codes=batch)["parts"]:
+            if (not isinstance(p,dict) or p.get("error") or p.get("code") not in batch
+                    or not p.get("model") or "brand" not in p or "package" not in p):
+                continue
+            parts[p["code"]] = p
     return parts
 
 
@@ -162,21 +170,28 @@ def review(base, payload, *, pricing=None):
     if not changes or len(changes)>100:
         raise ValueError("单次配单支持 1 到 100 种已选编码")
     parts = _details(base,list(changes))
+    missing = [code for code in changes if code not in parts]
     checks=[]
     for row in rows:
         code = str(row["code"]).strip().upper()
         p = parts.get(code)
         if not p:
-            raise ValueError(f"无法在本机目录确认 {code}，请先重新匹配")
+            checks.append(dict(need=row.get("name",""), qty=units(row["qty"]), code=code,
+                               model="目录未覆盖", brand="", package="", name="", stock=None,
+                               planned=None, minBuy=None, quantityMultiple=None, sameModel=False,
+                               rank=2, note="本机商品库未收录完整资料，请单独核价或重新匹配"))
+            continue
         fit=check_part(dict(row,code=code,qty=changes[code]),p)
         checks.append({"need":row.get("name",""),"qty":units(row["qty"]),
                       **{k:p.get(k) for k in ("code","model","name","package","brand","stock")},
                       **fit})
-    binding=hashlib.sha256(json.dumps([payload.get("name"),rows,checks],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
-    result=dict(lines=checks,distinct=len(changes),digest=binding,changes=changes,blocked=any(r["rank"]==2 for r in checks))
+    binding=hashlib.sha256(json.dumps([identity(base),payload.get("name"),rows,checks],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    result=dict(lines=checks,distinct=len(changes),digest=binding,changes=changes,
+                covered=len(changes)-len(missing), missingCodes=missing,
+                blocked=any(r["rank"]==2 for r in checks))
     if pricing is not None and not result["blocked"]:
         from warehouse import estimate
-        result["quote"]=estimate.estimate(rows,parts,*pricing)
+        result["quote"]=estimate.estimate(rows,estimate.bom_prices(base, rows, parts),*pricing)
     return result
 
 
@@ -194,6 +209,8 @@ def transfer(base, payload, staging=False):
     """新项目只创建待确认方案。已有项目只读回实际保存的清单。"""
     if staging:
         checked = review(base,payload)
+        if checked["missingCodes"]:
+            raise ValueError(f"本机商品库未覆盖 {len(checked['missingCodes'])} 种编码，请先单独核价或重新匹配")
         if checked["blocked"]:
             raise ValueError("存在明确的参数冲突或起购量未知，请重新匹配料号")
         if checked["digest"]!=payload.get("digest"):
@@ -235,7 +252,7 @@ def transfer(base, payload, staging=False):
                               budgetCents=None,shippingReserveCents=None)
                 risk=project_risk(analysis,bind,preview,result["batches"])
             except (ValueError,TypeError,KeyError,OSError,AttributeError):
-                warning = "未取得本次降价分析，请核对是否跨批重复用券，或从「立创领券」单独试算。"
+                warning = "批次金额或用券情况未核实，暂不显示合计。请核对缺价、重复用券或从「立创领券」单独试算。"
         if staging:
             stage = task("stage_proposal",binding=bind,previewId=preview,sourceTurnId="current")
             if stage.get("status")!="staged":
@@ -246,25 +263,66 @@ def transfer(base, payload, staging=False):
         except Exception:
             warning += "工作台任务关闭未确认，请在工作台核对"
     return dict(project=p["id"], version=bind["projectVersion"], name=p["name"],staged=staging,preview=preview,items=result["items"],
-                amount=sum(x["payCents"] for x in result["batches"]),warning=warning,risk=risk)
+                amount=risk["quotedCents"] if risk else None,warning=warning,risk=risk)
 
 
 def project_risk(analysis,binding,preview,batches):
     """保留工作台原始配单的用券范围与批次，不把公开券当作个人已领券。"""
+    from warehouse.deals import coupon_id
+
     if analysis["binding"]!=binding or analysis.get("previewId")!=preview:
         raise ValueError("工作台报价已变更")
     b=analysis["baseline"]
-    if b.get("duplicateCouponIds") or b["totals"]["payCents"]!=sum(x["payCents"] for x in batches):
+    money = ("goodsCents", "discountCents", "payCents")
+    if any(type(x.get(k)) is not int or x[k] < 0 for x in batches for k in money):
+        raise ValueError("批次金额不完整")
+    if (b.get("duplicateCouponIds") or b.get("complete") is False or analysis.get("complete") is False or
+            any(type(b["totals"].get(key)) is not int for key in ("goodsCents", "payCents")) or
+            any(b["totals"][k] != sum(x[k] for x in batches) for k in money if k in b["totals"])):
         raise ValueError("请核对重复用券或方案金额变化")
     nonempty=[x for x in batches if x.get("items")]
     ids={x["id"] for x in nonempty}
-    if any(m["batchId"] not in ids for m in analysis["margins"]):
+    if (len(ids) != len(nonempty) or any(m["batchId"] not in ids for m in analysis["margins"])
+            or b.get("orders", len(ids)) != len(ids)
+            or any(x.get("goodsCents") or x.get("payCents") or x.get("discountCents")
+                   for x in batches if not x.get("items"))):
         raise ValueError("批次不匹配")
+    seen = {}
+    for x in nonempty:
+        margins = [m for m in analysis["margins"] if m["batchId"] == x["id"]]
+        if (x.get("complete") is False or x.get("unknown")
+                or x["goodsCents"] <= 0
+                or x["goodsCents"] - x["discountCents"] != x["payCents"]
+                or x.get("couponsUsed", len(margins)) != len(margins) or len(margins) > 5
+                or bool(margins) != bool(x["discountCents"])):
+            raise ValueError("批次金额或用券数量不符")
+        items = x["items"]
+        if any("amountCents" in row or "code" in row for row in items):
+            if (any(type(row.get("amountCents")) is not int or row["amountCents"] <= 0 for row in items)
+                    or sum(row["amountCents"] for row in items) != x["goodsCents"]):
+                raise ValueError("商品行缺价或与批次金额不符")
+        if any("discountCents" in m for m in margins):
+            if (any(type(m.get("discountCents")) is not int or m["discountCents"] <= 0 for m in margins)
+                    or sum(m["discountCents"] for m in margins) != x["discountCents"]):
+                raise ValueError("优惠券抵扣额与批次不符")
+        for margin in margins:
+            if "couponId" not in margin and "couponsUsed" not in x and "coupons" not in b:
+                # 旧版工作台只提供门槛余量和整组重复券检查结果。
+                continue
+            key = coupon_id(margin.get("couponId"))
+            if not key or key in seen:
+                raise ValueError("券号缺失或重复抵扣")
+            seen[key] = x["id"]
+    if "coupons" in b:
+        baseline = {coupon_id(c.get("couponId")): c["batchId"] for c in b["coupons"]}
+        if len(baseline) != len(b["coupons"]) or baseline != seen:
+            raise ValueError("已选券号及对应批次与报价不符")
     return dict(batches=[dict(id=x["id"],name=x["name"],payCents=x["payCents"],
                              goodsCents=x["goodsCents"],discountCents=x["discountCents"],
                              margins=[m for m in analysis["margins"] if m["batchId"]==x["id"]])
                          for x in nonempty],
                 scenarios=analysis["scenarios"],quotedCents=b["totals"]["payCents"],
-                noCouponCents=b["totals"]["goodsCents"],withinBindingLimit=b["withinBindingLimit"],
+                noCouponCents=b["totals"]["goodsCents"],
+                withinBindingLimit=b["withinBindingLimit"] and len(nonempty) <= 9,
                 reachesShippingAmount=any(x["payCents"]>=990 for x in nonempty),
                 warning=analysis.get("warning",""))

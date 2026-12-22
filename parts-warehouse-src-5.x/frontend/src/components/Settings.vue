@@ -1,29 +1,76 @@
 <script setup>
-// 设置：数据路径 / AI / 外观 / 数据管理 / 关于与更新。外观改动实时预览，「保存外观」才写盘，直接关闭则还原。
-import { computed, reactive, ref, onMounted } from "vue";
-import { get, post, upload, openPath } from "../api.js";
-import { state, toast, ask, changed,setProfile } from "../state.js";
-import { THEMES, ACCENTS, COMBOS, FONT_NAMES, HEADING_NAMES, applyLook, bgImage, hexToRgb, relLuminance } from "../theme.js";
-import {flushCart} from "../flows.js";
+import { computed, reactive, ref, onMounted, watch } from "vue";
+import { DESKTOP, get, post, upload, openPath } from "../api.js";
+import { state, toast, ask, changed, setProfile } from "../state.js";
+import { updateState } from "../appUpdater.js";
+import { flushCart } from "../flows.js";
 import Modal from "./Modal.vue";
 import WarehouseSource from "./WarehouseSource.vue";
+import SettingsAppearance from "./SettingsAppearance.vue";
+import SettingsAi from "./SettingsAi.vue";
+import StudioSettings from "./StudioSettings.vue";
+import UpdateSettings from "./UpdateSettings.vue";
+import "../styles/preferences.css";
 
 const emit = defineEmits(["close", "saved"]);
-const TABS = [["path", "数据路径", "folder"], ["ai", "AI 设置", "robot"], ["ui", "外观", "palette"], ["data", "数据管理", "database"], ["about", "关于与更新", "info"]];
-const PRESETS = {
-  deepseek: ["DeepSeek", "https://api.deepseek.com", "deepseek-chat"],
-  glmflash: ["智谱 GLM-4-Flash", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"],
-  glm: ["智谱 GLM-4.7", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7"],
-  siliconflow: ["硅基流动 Qwen2.5-7B", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"],
-  qwen: ["通义千问 qwen-turbo", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-turbo"],
-  openai: ["OpenAI gpt-4o-mini", "https://api.openai.com", "gpt-4o-mini"],
-};
-const LOOK_KEYS = ["theme", "accent", "font_size", "dark_strength", "font_family", "heading_font", "line_weight",
-  "background", "bg_brightness", "bg_opacity", "card_opacity", "bg_fill"];
+const TABS = [
+  ["path", "数据路径", "folder"], ["data", "数据管理", "database"], ["ui", "外观", "palette"],
+  ["ai", "AI 设置", "robot"], ["studio", "PartsStudio", "cpu"], ["about", "关于与更新", "info"],
+];
+const tab = ref(TABS.some(([id]) => state.settingsTab === id) ? state.settingsTab : "path");
+state.settingsTab = "path";
+const current = computed(() => TABS.find(([id]) => id === tab.value));
+const s = computed(() => state.settings);
+const busy = ref(false);
+const stat = ref(null);
+const statError = ref("");
+const packFile = ref();
+const dataDir = ref(s.value?.data_dir || "");
+const dirty = reactive({ai:false, ui:false, studio:false});
+const dirDirty = computed(() => dataDir.value.trim() !== (s.value?.data_dir || ""));
+const modified = id => id === "path" ? dirDirty.value : dirty[id];
+const visited = reactive(new Set([tab.value]));
+watch(tab, id => visited.add(id));
+watch(s, (next, previous) => { if (!previous && next) dataDir.value = next.data_dir || ""; });
 
-const tab = ref(state.settingsTab||"path");
-state.settingsTab="path";
-const s = computed(() => state.settings || {});
+function navigate(event) {
+  const options = [...event.currentTarget.querySelectorAll("button")];
+  const i = options.indexOf(event.target);
+  if (i < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+  const n = options.length;
+  const move = { ArrowDown:1, ArrowRight:1, ArrowUp:-1, ArrowLeft:-1, Home:-i, End:n-i-1 }[event.key];
+  if (move == null) return;
+  event.preventDefault();
+  const next = (i + move + n) % n;
+  tab.value = TABS[next][0];
+  options[next].focus();
+}
+
+async function chooseDir() {
+  try {
+    const value = await window.pywebview.api.choose_dir();
+    if (value) dataDir.value = value;
+  } catch { toast("没有打开文件夹选择器，可以直接输入路径", "error"); }
+}
+
+async function saveDir() {
+  if (busy.value || state.user || !await flushCart()) return;
+  const text = "保存后将重新载入仓库并关闭未提交的表单。原目录中的文件不会移动。";
+  if (!await ask(text, {okText:"保存并载入"})) return;
+  busy.value = true;
+  try {
+    await post("/api/settings", { data_dir:dataDir.value.trim() });
+    setProfile();
+    toast("数据目录已保存，已重新载入");
+  } catch {} finally { busy.value = false; }
+}
+
+async function close() {
+  if (busy.value) return;
+  if ((dirDirty.value || dirty.ai || dirty.studio) && !await ask("关闭后会放弃尚未保存的设置。", {okText:"放弃更改"})) return;
+  emit("close");
+}
+
 const report=ref(null);
 const showLocal=ref(false), copyError=ref("");
 const hasData=computed(()=>stat.value&&(stat.value.kinds||stat.value.uncat||stat.value.bom_lists||stat.value.has_activity));
@@ -60,101 +107,12 @@ async function restorePoint(){
  }catch{restore.value=null;loadStat()}finally{busy.value=false}
 }
 
-const dataDir = ref(s.value.data_dir || "");
-const ai = reactive({ provider: "online", base_url: "", model: "", ...(s.value.ai || {}), api_key: "" });
-const aiMsg = ref("");
-const ollama = ref(null);
-const look = reactive(Object.fromEntries(LOOK_KEYS.map((k) => [k, s.value[k]])));
-let lastLight = look.theme !== "dark" ? look.theme : "light-blue";
-const stat = ref(null);
-const upd = ref(null);
-const latest = ref(null);
-const updPath = ref("");
-const busy = ref(false);
-
-const preview = () => applyLook({ ...s.value, ...look });
-const lookDirty = computed(() => LOOK_KEYS.some((k) => String(look[k] ?? "") !== String(s.value[k] ?? "")));
-
-function chipStyle(c) {
-  const bg = THEMES[c.theme][0];
-  const fg = relLuminance(...hexToRgb(bg)) > 0.5 ? "#20262a" : "#e7ecee";
-  return { "--chip-bg": bg, "--chip-ac": c.accent || THEMES[c.theme][1], "--chip-fg": fg };
-}
-function combo(c) {
-  look.theme = c.theme;
-  look.accent = c.accent;
-  if (c.theme !== "dark") lastLight = c.theme;
-  preview();
-}
-function mode(dark) {
-  look.theme = dark ? "dark" : lastLight;
-  preview();
-}
-
-async function save(patch, msg) {
-  busy.value = true;
-  try {
-    state.settings = (await post("/api/settings", patch)).settings;
-    toast(msg);
-    emit("saved");
-    return true;
-  } catch { return false; } finally { busy.value = false; }
-}
-
-async function saveDir() {
-  if(!await flushCart())return;
-  if(!await ask("保存后会切换当前仓库并清空未提交的表单。只改变今后读取的目录，原有文件保留在原处。"))return;
-  if (await save({ data_dir: dataDir.value.trim() }, "数据路径已保存")) {setProfile();toast("数据目录已保存，已重新载入")};
-}
-
-function preset(e) {
-  const p = PRESETS[e.target.value];
-  if (p) [ai.base_url, ai.model] = [p[1], p[2]];
-  e.target.value = "";
-}
-function aiPatch() {
-  const patch = { provider: ai.provider, base_url: ai.base_url.trim(), model: ai.model.trim() };
-  if (ai.api_key.trim()) patch.api_key = ai.api_key.trim();   // 没填 = 不改原来的 Key
-  return { ai: patch };
-}
-async function saveAI() {
-  if (await save(aiPatch(), "AI 配置已保存")) ai.api_key = "";
-}
-async function clearKey() {
-  if (await ask("清除已保存的 API Key？", { okText: "清除", danger: true })) save({ ai: { api_key: "" } }, "API Key 已清除");
-}
-async function testAI() {
-  if (!await save(aiPatch(), "AI 配置已保存")) return;
-  ai.api_key = "";
-  aiMsg.value = "测试中…";
-  try { aiMsg.value = "✓ 连接成功：" + (await post("/api/settings/ai/test", {}, { quiet: true })).reply; } catch (e) { aiMsg.value = "✗ " + e.message; }
-}
-async function loadOllama() {
-  try { ollama.value = await get("/api/settings/ai/ollama-models"); } catch { ollama.value = null; }
-}
-
-async function saveLook() {
-  await save({ ...look }, "外观已保存");
-}
-async function uploadBg(e) {
-  const f = e.target.files[0];
-  e.target.value = "";
-  if (!f) return;
-  try {
-    const r = await upload("/api/settings/background", { file: f });
-    look.background = r.background;
-    state.settings = { ...s.value, background: r.background };
-    preview();
-    toast("背景图已上传");
-  } catch { /* 已提示 */ }
-}
-function clearBg() {
-  look.background = "";
-  preview();
-}
-
 async function loadStat() {
-  try { stat.value = await get("/api/data/stat"); if(!point.value)point.value=stat.value.points?.[0]?.name||""; } catch { /* 已提示 */ }
+  statError.value = "";
+  try {
+    stat.value = await get("/api/data/stat");
+    if (!point.value) point.value = stat.value.points?.[0]?.name || "";
+  } catch (e) { statError.value = e.message; }
 }
 async function exportPack() {
   busy.value = true;
@@ -221,246 +179,160 @@ async function clearData(scope) {
   } catch { /* 已提示 */ } finally { busy.value = false; }
 }
 
-async function checkLatest() {
-  latest.value = { checking: true };
-  try { latest.value = await get("/api/update/latest", null, { quiet: true }); } catch (e) { latest.value = { error: e.message }; }
-}
-async function applyUpdate() {
-  if (!updPath.value.trim() || !await ask("用这个文件更新？程序会退出完成替换。", { okText: "更新" })) return;
-  try { toast((await post("/api/update/apply", { path: updPath.value })).message); } catch { /* 已提示 */ }
-}
-
-function close() {
-  if (lookDirty.value) applyLook(s.value);   // 没保存的外观预览还原
-  emit("close");
-}
-
-onMounted(async () => {
-  loadStat();
-  try { upd.value = await get("/api/update", null, { quiet: true }); } catch { /* 忽略 */ }
-  if (ai.provider === "ollama") loadOllama();
-});
+onMounted(loadStat);
 </script>
 
 <template>
   <Modal wide @close="close">
-    <div class="settings-head">
-      <div><span class="kicker">工作台</span><h3>设置</h3></div>
-      <button class="icon-btn" type="button" aria-label="关闭设置" @click="close"><svg class="ic" aria-hidden="true"><use href="#i-x" /></svg></button>
-    </div>
-    <div class="settings-body">
-      <nav class="settings-rail" aria-label="设置分类">
-        <button v-for="[id, label, icon] in TABS" :key="id" type="button" class="tab2" :class="{ active: tab === id }" @click="tab = id">
-          <svg class="ic" aria-hidden="true"><use :href="'#i-' + icon" /></svg>{{ label }}
+    <div class="preferences">
+      <header class="preference-header">
+        <h3><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg>设置</h3>
+        <h2 id="preference-title">{{current[1]}}</h2>
+        <button class="iconbtn" aria-label="关闭设置" title="关闭设置 (Esc)" :disabled="busy" @click="close">
+          <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+        </button>
+      </header>
+      <nav aria-label="设置分类" class="preference-nav" @keydown="navigate">
+        <button v-for="[id, label, icon] in TABS" :key="id" :aria-current="tab===id?'page':undefined"
+          :aria-description="modified(id)?'尚未保存':id==='about'&&updateState.available?'有新版本可用':undefined"
+          :disabled="busy" @click="tab=id">
+          <svg class="ic" aria-hidden="true"><use :href="'#i-'+icon"/></svg>
+          <span>{{label}}</span>
+          <i v-if="modified(id)||id==='about'&&updateState.available" aria-hidden="true"/>
         </button>
       </nav>
-
-      <div class="settings-panes">
-        <div v-if="tab === 'path'">
-          <div class="input-field">
-            <p v-if="state.user" class="notice">{{state.user.primary?"正在使用本机原仓库。更改数据目录会断开与此仓库的配对，请保留当前目录。":"当前账号仓库独立保存在本机。要变更根目录，请先退出账号。"}}</p>
-            <label for="setDataDir">仓库根目录</label>
-            <input id="setDataDir" :disabled="!!state.user" v-model="dataDir" type="text" placeholder="留空 = 使用程序目录下的 data/">
-            <div class="file-hint">当前实际使用：{{ s.resolved_data_dir }}</div>
-          </div>
-          <div class="modal-actions"><button class="btn btn-blue" type="button" :disabled="busy||!!state.user" @click="saveDir">保存路径</button></div>
+      <div class="preference-content" role="region" aria-labelledby="preference-title">
+        <div v-if="!s" class="preference-scroll">
+          <p class="hint" role="status">正在读取设置…</p>
+          <button class="link" @click="emit('saved')">重新读取</button>
         </div>
-
-        <div v-else-if="tab === 'ai'">
-          <p class="hint">AI 解析 / AI 填入需要大模型接口：在线 API（DeepSeek、智谱等 OpenAI 兼容接口），或本机 Ollama（免费、离线）。</p>
-          <div class="input-field">
-            <label for="aiProvider">AI 服务</label>
-            <select id="aiProvider" v-model="ai.provider" @change="ai.provider === 'ollama' && loadOllama()">
-              <option value="online">在线 API（DeepSeek / 智谱 GLM / OpenAI）</option>
-              <option value="ollama">本地离线（Ollama）</option>
-            </select>
-          </div>
-          <template v-if="ai.provider === 'online'">
-            <div class="input-field">
-              <label for="aiPreset">常用模板</label>
-              <select id="aiPreset" @change="preset"><option value="">— 选择模板快速填充 —</option><option v-for="(p, k) in PRESETS" :key="k" :value="k">{{ p[0] }}</option></select>
+        <template v-else>
+          <div v-show="tab==='path'" class="preference-page">
+            <div class="preference-scroll">
+              <section class="preference-section">
+                <div class="preference-row">
+                  <div>
+                    <h4>{{targetName}}</h4>
+                    <p class="hint">当前使用的文件夹</p>
+                  </div>
+                  <button v-if="DESKTOP" class="btn btn-sm" @click="openPath(s.resolved_data_dir)">
+                    <svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg> 打开文件夹
+                  </button>
+                </div>
+                <code class="preference-path">{{s.resolved_data_dir}}</code>
+                <p class="hint" v-if="stat">{{stat.kinds}} 条库存 · {{stat.uncat}} 条未分类 · {{stat.bom_lists}} 份 BOM · {{stat.ledger}} 条账本</p>
+              </section>
+              <section class="preference-section">
+                <div class="input-field">
+                  <label for="setDataDir">仓库根目录</label>
+                  <div class="actions">
+                    <input id="setDataDir" class="grow" :disabled="busy||!!state.user" v-model="dataDir" type="text" spellcheck="false"
+                      placeholder="留空使用默认 data 文件夹" aria-describedby="dir-help">
+                    <button class="btn" v-if="DESKTOP&&!state.user" :disabled="busy" @click="chooseDir">选择文件夹</button>
+                  </div>
+                  <p id="dir-help" class="file-hint" v-if="state.user">{{state.user.primary?"当前为已配对的站主仓库。更改目录会断开配对，请保留此目录。":"当前账号使用独立仓库。退出账号后可变更根目录。"}}</p>
+                  <p id="dir-help" class="file-hint" v-else>更改路径只切换读取位置，原文件会保留在原目录。</p>
+                </div>
+              </section>
+              <section class="preference-section">
+                <div class="preference-row">
+                  <div><h4>迁移与备份</h4><p class="hint">跨仓库导入库存和 BOM，或创建本机还原点。</p></div>
+                  <button class="link" @click="tab='data'">管理数据 <svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+                </div>
+              </section>
             </div>
-            <div class="input-field"><label for="aiUrl">接口地址 (Base URL)</label><input id="aiUrl" v-model="ai.base_url" type="text" placeholder="https://api.deepseek.com"></div>
-            <div class="input-field">
-              <label for="aiKey">API Key</label>
-              <input id="aiKey" v-model="ai.api_key" type="password" autocomplete="off" :placeholder="s.ai?.api_key_set ? '已保存（留空 = 不修改）' : 'sk-…'">
-              <div class="file-hint">{{ s.ai?.api_key_set ? "已保存 Key。" : "还没有保存 Key。" }}<button v-if="s.ai?.api_key_set" class="btn btn-mini btn-ghost" type="button" @click="clearKey">清除 Key</button></div>
-            </div>
-          </template>
-          <div v-else class="input-field">
-            <label for="ollamaModel">本地模型（Ollama 已安装）</label>
-            <div class="dir-row">
-              <select id="ollamaModel" v-model="ai.model" style="flex:1">
-                <option v-if="!ollama?.models?.length" :value="ai.model">{{ ai.model || "— 未检测到 —" }}</option>
-                <option v-for="m in ollama?.models || []" :key="m.name" :value="m.name">{{ m.name }}</option>
-              </select>
-              <button class="btn btn-ghost" type="button" @click="loadOllama"><svg class="ic" aria-hidden="true"><use href="#i-refresh" /></svg> 刷新</button>
-            </div>
-            <div class="file-hint">{{ ollama ? (ollama.running ? `检测到 ${ollama.models.length} 个模型` : ollama.error) : "检测中…" }}</div>
+            <footer class="preference-footer" v-if="!state.user">
+              <button v-if="dirDirty" class="btn btn-ghost" :disabled="busy" @click="dataDir=s.data_dir||''">撤销修改</button>
+              <span class="spacer"></span>
+              <button class="btn btn-blue" :disabled="busy" @click="saveDir">保存路径</button>
+            </footer>
           </div>
-          <div class="input-field"><label for="aiModel">模型名</label><input id="aiModel" v-model="ai.model" type="text" placeholder="deepseek-chat"></div>
-          <div class="modal-actions">
-            <button class="btn btn-ghost" type="button" :disabled="busy" @click="testAI"><svg class="ic" aria-hidden="true"><use href="#i-plug" /></svg> 保存并测试</button>
-            <button class="btn btn-blue" type="button" :disabled="busy" @click="saveAI">保存 AI 配置</button>
-          </div>
-          <div class="ai-status">{{ aiMsg }}</div>
-        </div>
-
-        <div v-else-if="tab === 'ui'">
-          <div class="input-field">
-            <label>外观组合（底色系 × 主体色）</label>
-            <div class="combo-grid">
-              <button v-for="c in COMBOS" :key="c.id" type="button" class="combo-card" :class="{ active: look.theme === c.theme && (look.accent || '') === c.accent }"
-                      :title="c.name" @click="combo(c)">
-                <i class="combo-chip" :style="chipStyle(c)"></i><span class="combo-name">{{ c.name }}</span>
-              </button>
-            </div>
-          </div>
-          <div class="input-field">
-            <label>明暗模式</label>
-            <div class="mode-seg">
-              <button type="button" :class="{ active: look.theme !== 'dark' }" @click="mode(false)">浅色</button>
-              <button type="button" :class="{ active: look.theme === 'dark' }" @click="mode(true)">深色</button>
-            </div>
-          </div>
-          <div class="input-field">
-            <label>主体色（微调）</label>
-            <div class="accent-grid">
-              <button v-for="[hex, name] in ACCENTS" :key="name" type="button" class="accent-dot" :class="{ active: (look.accent || '') === hex, 'is-auto': !hex }"
-                      :style="hex ? { '--dot': hex } : null" :title="name" @click="look.accent = hex; preview()"><i></i><b>{{ name }}</b></button>
-            </div>
-            <div class="accent-tail">
-              <input type="color" :value="look.accent || '#3fbf7f'" aria-label="自定义主体色" @input="look.accent = $event.target.value; preview()">
-              <span class="file-hint">「跟随主题」用当前底色系自带的强调色。</span>
-            </div>
-          </div>
-          <div class="appearance-grid">
-            <div class="input-field"><label>界面字号 {{ look.font_size }}%</label><input v-model.number="look.font_size" type="range" min="80" max="130" @input="preview"></div>
-            <div class="input-field"><label>背景深色强度 {{ look.dark_strength }}%</label><input v-model.number="look.dark_strength" type="range" min="0" max="100" @input="preview"></div>
-            <div class="input-field"><label>界面字体（正文）</label><select v-model="look.font_family" @change="preview"><option v-for="[k, n] in FONT_NAMES" :key="k" :value="k">{{ n }}</option></select></div>
-            <div class="input-field"><label>标题字体</label><select v-model="look.heading_font" @change="preview"><option v-for="[k, n] in HEADING_NAMES" :key="k" :value="k">{{ n }}</option></select></div>
-            <div class="input-field"><label>线框粗细</label><select v-model.number="look.line_weight" @change="preview"><option :value="1">细 1px</option><option :value="1.5">标准 1.5px</option><option :value="2">粗 2px</option></select></div>
-          </div>
-          <div class="input-field">
-            <label>背景图片（可选）</label>
-            <input type="file" accept=".png,.jpg,.jpeg,.webp,.bmp" @change="uploadBg">
-          </div>
-          <template v-if="look.background">
-            <div class="bg-preview"><img :src="bgImage(look.background)" alt="背景图预览"></div>
-            <div class="slider-group">
-              <div class="slider-row">
-                <span class="slider-label">图片填充</span>
-                <select v-model="look.bg_fill" @change="preview">
-                  <option value="cover">铺满（裁剪超出部分）</option><option value="contain">完整显示（四周留边）</option>
-                  <option value="stretch">拉伸填满</option><option value="repeat">平铺重复</option><option value="original">原始尺寸居中</option>
-                </select>
+          <div v-show="tab==='data'" class="preference-scroll">
+            <section class="preference-section">
+              <h4>当前仓库 · {{targetName}}</h4>
+              <p v-if="stat" class="hint">{{ stat.subs }} 张表 · {{ stat.kinds }} 条库存 · 未分类 {{ stat.uncat }} · BOM 清单 {{ stat.bom_lists }} · 账本 {{ stat.ledger }} 条</p>
+              <p v-else-if="statError" role="alert" class="bad">{{statError}} <button class="link" @click="loadStat">重试</button></p>
+            </section>
+            <section class="preference-section">
+              <h4>库存与 BOM 数据包</h4>
+              <p class="hint">在 4.x、5.x 或不同仓库间迁移库存、未分类和 BOM。导入前可核对变更。</p>
+              <p v-if="state.user&&!state.user.primary&&hasData" class="hint">当前仓库已有数据。请先在原仓库导出数据包，回到这里导入并核对覆盖明细。</p>
+              <div v-else-if="state.user&&!state.user.primary&&!report&&!showLocal" class="actions">
+                <button class="btn" :disabled="busy" @click="copyPreview()">从游客仓库复制</button>
+                <button v-if="state.user.remote&&!state.user.offline" class="btn" :disabled="busy" @click="showLocal=true;report=null;copyError=''">从旧本机账号复制</button>
               </div>
-              <div class="slider-row"><span class="slider-label">图片亮度</span><input v-model.number="look.bg_brightness" type="range" min="30" max="200" @input="preview"><span class="slider-val">{{ look.bg_brightness }}%</span></div>
-              <div class="slider-row"><span class="slider-label">图片透明度</span><input v-model.number="look.bg_opacity" type="range" min="0" max="100" @input="preview"><span class="slider-val">{{ look.bg_opacity }}%</span></div>
-              <div class="slider-row"><span class="slider-label">卡片透明度</span><input v-model.number="look.card_opacity" type="range" min="0" max="100" @input="preview"><span class="slider-val">{{ look.card_opacity }}%</span></div>
-            </div>
-          </template>
-          <div class="theme-actions">
-            <button v-if="look.background" class="btn btn-ghost" type="button" @click="clearBg"><svg class="ic" aria-hidden="true"><use href="#i-trash" /></svg> 去掉背景图</button>
-            <button class="btn btn-blue" type="button" :disabled="busy || !lookDirty" @click="saveLook"><svg class="ic" aria-hidden="true"><use href="#i-save" /></svg> 保存外观</button>
-          </div>
-        </div>
+              <WarehouseSource v-if="showLocal&&!hasData" :busy="busy" @preview="copyPreview" @cancel="showLocal=false;copyError=''"/>
+              <p v-if="copyError" role="alert" class="bad">{{copyError}}</p>
+              <div v-if="!showLocal&&!report" class="actions">
+                <button class="btn btn-blue" type="button" :disabled="busy" @click="exportPack"><svg class="ic" aria-hidden="true"><use href="#i-download" /></svg> 导出数据包</button>
+                <button class="btn" :disabled="busy" @click="packFile.click()"><svg class="ic" aria-hidden="true"><use href="#i-upload" /></svg> 导入数据包</button>
+                <input ref="packFile" type="file" accept=".zip" hidden @change="importPack">
+              </div>
+              <div v-if="report" class="sheet">
+                <b>导入预览 · {{report.f.name}}</b>
+                <template v-if="report.kind">
+                  <p class="copy-address">复制到 {{targetName}}</p>
+                  <table class="copy-counts">
+                    <thead><tr><th>仓库</th><th>库存行</th><th>未分类</th><th>BOM</th></tr></thead>
+                    <tbody>
+                      <tr><th>原仓库</th><td>{{report.source.kinds}}</td><td>{{report.source.uncat}}</td><td>{{report.source.bom_lists}}</td></tr>
+                      <tr><th>当前仓库</th><td>{{report.target.kinds}}</td><td>{{report.target.uncat}}</td><td>{{report.target.bom_lists}}</td></tr>
+                    </tbody>
+                  </table>
+                  <p>覆盖 {{report.changes.length}} 行。原仓库保留，后续互不联动。预览在 5 分钟内有效。</p>
+                  <p class="hint">不会复制账号、好友与共享记录、常备料阈值、项目预留与待补领、采购与收货、账本。复制后按当前账号的授权同步库存。</p>
+                  <p v-if="report.source.holds||report.source.shares" class="warn">原仓有 {{report.source.holds}} 个预留项目、{{report.source.shares}} 条共享箱记录。请重新核对预留，共享箱物料仍在原仓取回，避免重复领用。</p>
+                </template>
+                <p v-else>库存 {{report.items}} 行，覆盖变化 {{report.changes.length}} 行，新增 BOM {{report.bom_lists}} 份，同 ID 跳过 {{report.bom_lists_skipped}} 份。</p>
+                <details v-if="report.changes.length" open><summary>覆盖明细</summary><div class="preview-list"><p v-for="(c,i) in report.changes" :key="i">{{c.sub}} · {{c.name}} · {{c.location||"无库位"}} · {{c.before}} → {{c.after}}</p></div></details>
+                <details v-if="report.skipped.length"><summary>跳过的文件（{{report.skipped.length}}）</summary><div class="preview-list"><p v-for="s in report.skipped" :key="s">{{s}}</p></div></details>
+                <div class="modal-actions"><button class="btn" :disabled="busy" @click="report=null">取消</button><button class="btn btn-blue" :disabled="busy" @click="confirmPack">{{report.kind?"复制到当前仓库":"导入当前仓库"}}</button></div>
+              </div>
+              <p class="file-hint">数据包不含账号、共享记录、预留、收货及账本。完整备份需退出程序后另存整个数据目录。</p>
+            </section>
+            <section class="preference-section">
+              <h4>本机还原点</h4>
+              <p class="hint">还原库存、项目、预留、采购、收货与账本。账号、离线副本、好友服务和外部采购项目保持原样。</p>
+              <div class="actions">
+                <button class="btn" type="button" :disabled="busy" @click="savePoint">创建还原点</button>
+                <template v-if="stat?.points?.length">
+                 <select v-model="point" class="grow" aria-label="选择还原点" @change="restore=null">
+                  <option v-for="o of stat.points" :key="o.name" :value="o.name">{{o.time}} · {{o.kind}} · {{Math.ceil(o.size/1024)}} KB</option>
+                 </select>
+                 <button class="btn" type="button" :disabled="busy" @click="checkPoint">预览还原</button>
+                </template>
+              </div>
+              <div class="sheet" v-if="restore">
+               <b>本次还原 · 当前 → 还原后</b>
+               <p class="hint">请先同步共享记录，并取回共享箱中的剩余物料。</p>
+               <div class="restore-stats"><span v-for="(title,k) in columns" :key="k">{{title}} <b>{{restore.before[k]}} → {{restore.after[k]}}</b></span></div>
+               <p class="hint">还原会替换本仓库的受管文件，保留无关文件并关闭未保存的表单。实收进度与实物可能有差异，操作后请核对。</p>
+               <div class="modal-actions"><button class="btn" @click="restore=null">取消</button><button class="btn btn-danger" :disabled="busy" @click="restorePoint">还原当前仓库</button></div>
+              </div>
+            </section>
 
-        <div v-else-if="tab === 'data'">
-          <b class="copy-address">当前仓库 · {{targetName}}</b>
-          <p v-if="stat" class="hint">{{ stat.subs }} 张表 · {{ stat.kinds }} 条库存 · 未分类 {{ stat.uncat }} · BOM 清单 {{ stat.bom_lists }} · 账本 {{ stat.ledger }} 条</p>
-          <div class="data-clear-group">
-            <div class="panel-title">库存与 BOM 数据包</div>
-            <p class="hint">用于在 4.x、5.x 或不同本机仓库之间迁移。仅包含库存、未分类和 BOM，不含账号、共享记录、预留、收货及账本。完整备份需退出程序后另存整个数据目录。</p>
-            <p v-if="state.user&&!state.user.primary&&hasData" class="hint">当前仓库已有数据。请先在原仓库导出数据包，回到这里导入并核对覆盖明细。</p>
-            <div v-else-if="state.user&&!state.user.primary&&!report&&!showLocal" class="theme-actions">
-              <button class="btn" :disabled="busy" @click="copyPreview()">从游客仓库复制</button>
-              <button v-if="state.user.remote&&!state.user.offline" class="btn" :disabled="busy" @click="showLocal=true;report=null;copyError=''">从旧本机账号复制</button>
-            </div>
-            <WarehouseSource v-if="showLocal&&!hasData" :busy="busy" @preview="copyPreview" @cancel="showLocal=false;copyError=''"/>
-            <p v-if="copyError" role="alert" class="bad">{{copyError}}</p>
-            <div v-if="!showLocal&&!report" class="theme-actions">
-              <button class="btn btn-blue" type="button" :disabled="busy" @click="exportPack"><svg class="ic" aria-hidden="true"><use href="#i-download" /></svg> 导出数据包</button>
-              <label class="btn btn-ghost"><svg class="ic" aria-hidden="true"><use href="#i-upload" /></svg> 导入数据包<input type="file" :disabled="busy" accept=".zip" hidden @change="importPack"></label>
-            </div>
-            <div v-if="report" class="sheet">
-              <b>导入预览 · {{report.f.name}}</b>
-              <template v-if="report.kind">
-                <p class="copy-address">复制到 {{targetName}}</p>
-                <table class="copy-counts">
-                  <thead><tr><th>仓库</th><th>库存行</th><th>未分类</th><th>BOM</th></tr></thead>
-                  <tbody>
-                    <tr><th>原仓库</th><td>{{report.source.kinds}}</td><td>{{report.source.uncat}}</td><td>{{report.source.bom_lists}}</td></tr>
-                    <tr><th>当前仓库</th><td>{{report.target.kinds}}</td><td>{{report.target.uncat}}</td><td>{{report.target.bom_lists}}</td></tr>
-                  </tbody>
-                </table>
-                <p>覆盖 {{report.changes.length}} 行。原仓库保留，后续互不联动。预览在 5 分钟内有效。</p>
-                <p class="hint">不会复制账号、好友与共享记录、常备料阈值、项目预留与待补领、采购与收货、账本。复制后按当前账号的授权同步库存。</p>
-                <p v-if="report.source.holds||report.source.shares" class="warn">原仓有 {{report.source.holds}} 个预留项目、{{report.source.shares}} 条共享箱记录。请重新核对预留，共享箱物料仍在原仓取回，避免重复领用。</p>
-              </template>
-              <p v-else>库存 {{report.items}} 行，覆盖变化 {{report.changes.length}} 行，新增 BOM {{report.bom_lists}} 份，同 ID 跳过 {{report.bom_lists_skipped}} 份。</p>
-              <details v-if="report.changes.length" open><summary>覆盖明细</summary><div class="preview-list"><p v-for="(c,i) in report.changes" :key="i">{{c.sub}} · {{c.name}} · {{c.location||"无库位"}} · {{c.before}} → {{c.after}}</p></div></details>
-              <details v-if="report.skipped.length"><summary>跳过的文件（{{report.skipped.length}}）</summary><div class="preview-list"><p v-for="s in report.skipped" :key="s">{{s}}</p></div></details>
-              <div class="modal-actions"><button class="btn" :disabled="busy" @click="report=null">取消</button><button class="btn btn-blue" :disabled="busy" @click="confirmPack">{{report.kind?"复制到当前仓库":"导入当前仓库"}}</button></div>
-            </div>
+            <details class="preference-section cleanup">
+              <summary>清理当前仓库</summary>
+              <div v-for="([label, hint], key) in CLEAR" :key="key" class="preference-row">
+                <p class="hint">{{hint}}</p>
+                <button class="btn btn-danger btn-sm" :disabled="busy" @click="clearData(key)">{{ label }}</button>
+              </div>
+            </details>
           </div>
-          <div class="data-clear-group">
-            <div class="panel-title">本机还原点</div>
-            <p class="hint">保存当前仓库的库存、项目、预留、采购、收货与账本。账号、离线副本、好友服务和外部采购项目不随之回滚。请先同步共享记录，并取回共享箱中的剩余物料。</p>
-            <div class="actions">
-              <button class="btn" type="button" :disabled="busy" @click="savePoint">创建还原点</button>
-              <template v-if="stat?.points?.length">
-               <select v-model="point" class="grow" aria-label="选择还原点" @change="restore=null">
-                <option v-for="o of stat.points" :key="o.name" :value="o.name">{{o.time}} · {{o.kind}} · {{Math.ceil(o.size/1024)}} KB</option>
-               </select>
-               <button class="btn" type="button" :disabled="busy" @click="checkPoint">预览还原</button>
-              </template>
-            </div>
-            <div class="sheet" v-if="restore">
-             <b>本次还原 · 当前 → 还原后</b>
-             <div class="restore-stats"><span v-for="(title,k) in columns" :key="k">{{title}} <b>{{restore.before[k]}} → {{restore.after[k]}}</b></span></div>
-             <p class="hint">还原会替换本仓库的受管文件，保留无关文件并关闭未保存的表单。实收进度与实物可能有差异，操作后请核对。</p>
-             <div class="modal-actions"><button class="btn" @click="restore=null">取消</button><button class="btn btn-danger" :disabled="busy" @click="restorePoint">还原当前仓库</button></div>
-            </div>
+          <div v-if="visited.has('ui')" v-show="tab==='ui'" class="preference-page">
+            <SettingsAppearance :active="tab==='ui'" v-model:busy="busy" @dirty="dirty.ui=$event"/>
           </div>
-          <div class="data-clear-group">
-            <div class="panel-title">清理当前仓库</div>
-            <div v-for="(v, k) in CLEAR" :key="k" class="dir-row">
-              <button class="btn btn-danger btn-sm" type="button" :disabled="busy" @click="clearData(k)">{{ v[0] }}</button>
-              <span class="file-hint">{{ v[1] }}</span>
-            </div>
+          <div v-if="visited.has('ai')" v-show="tab==='ai'" class="preference-page">
+            <SettingsAi v-model:busy="busy" @dirty="dirty.ai=$event"/>
           </div>
-        </div>
-
-        <div v-else-if="tab === 'about'">
-          <p class="hint">TuangParts {{ upd?.version }} · 本地改造版 · 运行形态 {{ { source: "源码", installed: "安装版", portable: "便携版" }[upd?.mode] || "—" }}</p>
-          <div class="theme-actions"><button class="btn btn-ghost" type="button" @click="checkLatest"><svg class="ic" aria-hidden="true"><use href="#i-refresh" /></svg> 查看原版发布信息</button></div>
-          <div v-if="latest" class="update-info">
-            <template v-if="latest.checking">检查中…</template>
-            <template v-else-if="latest.error">检查失败：{{ latest.error }}</template>
-            <template v-else>原版发布版本 {{ latest.latest_version || "—" }} · 此分支含独立改动，请保留数据并单独安装原版。
-              <div v-for="a in latest.assets || []" :key="a.url" class="update-path">{{ a.name }}：{{ a.url }}</div>
-            </template>
+          <div v-if="visited.has('studio')" v-show="tab==='studio'" class="preference-scroll">
+            <StudioSettings v-model:busy="busy" @dirty="dirty.studio=$event" @saved="emit('saved')"/>
           </div>
-          <p v-if="upd?.folder_build" class="notice">这是 5.2 协作版。升级时请保留安装目录、数据路径和站主配对，使用配套安装包。</p>
-          <div v-else-if="upd && upd.mode !== 'source'" class="input-field">
-            <label for="updPath">用下载好的新版文件更新（{{ upd.mode === "installed" ? "Setup 安装包" : "TuangParts.exe" }} 的完整路径）</label>
-            <div class="dir-row">
-              <input id="updPath" v-model="updPath" type="text" placeholder="D:\Downloads\TuangParts-Setup.exe">
-              <button class="btn btn-blue" type="button" @click="applyUpdate">更新</button>
-            </div>
+          <div v-if="visited.has('about')" v-show="tab==='about'" class="preference-scroll">
+            <UpdateSettings v-model:busy="busy"/>
           </div>
-        </div>
+        </template>
       </div>
     </div>
   </Modal>
 </template>
-<style scoped>
-.copy-address { overflow-wrap: anywhere; }
-.copy-counts { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
-.copy-counts th, .copy-counts td { padding: 6px 3px; text-align: right; border-bottom: var(--separator); }
-.copy-counts th:first-child { text-align: left; }
-@media(max-width:640px) {
-  .settings-rail { flex-shrink: 0; }
-}
-</style>

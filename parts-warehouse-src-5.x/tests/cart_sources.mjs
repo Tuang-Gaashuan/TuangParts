@@ -3,6 +3,10 @@ import {listed,previewCart,resizeSources} from "../frontend/src/cartSources.js"
 
 const row={name:"10k",package:"0603",spec:"1%",qty:6,batchId:"p1",rootIndex:0}
 const start=[{name:"10k",package:"0603",spec:"1%",qty:2}]
+const placeholder={name:"",brand:"",package:"",spec:"",code:"",qty:1}
+assert.deepEqual(previewCart([placeholder],[row],"样板").items,previewCart([],[row],"样板").items)
+assert.equal(previewCart([{...placeholder,qty:3}],[row],"样板").items.length,2)
+assert.equal(previewCart([{...placeholder,spec:"待核"}],[row],"样板").items.length,2)
 const first=previewCart(start,[row],"主板")
 assert.equal(first.items[0].qty,8)
 assert.equal(first.added,6)

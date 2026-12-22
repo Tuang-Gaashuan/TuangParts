@@ -86,6 +86,14 @@ def _visible(entry):
     ]
 
 
+def _status(selected):
+    if selected.get("supplements"):
+        return f"已确认替代 · {len(selected['supplements'])} 项"
+    if selected.get("approved"):
+        return "已确认替代"
+    return "已匹配" if selected.get("subcat") else "未匹配/待补料"
+
+
 def _item_column(ws):
     # 新格式有匹配状态列，旧格式的 JSON 在 P/Q。表右边增列不应改变判断。
     if ws["P6"].value == "item_json":
@@ -161,7 +169,7 @@ def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
         selected = entry.get("selected") or {}
         values = [
             index, *_visible(entry),
-            "已匹配" if selected.get("subcat") else "未匹配/待补料",
+            _status(selected),
             req.get("source_image", req.get("raw", "")), _json_cell(req), _json_cell(selected),
         ]
         for col, value in enumerate(values, 1):
@@ -310,7 +318,7 @@ def resolve_excel(data_dir: str, payload: dict) -> dict:
         for pos, value in enumerate(_visible(entry), 2):
             ws.cell(row, pos).value = value
         if col == 17:
-            ws.cell(row, 15).value = "已匹配" if entry["selected"].get("subcat") else "未匹配/待补料"
+            ws.cell(row, 15).value = _status(entry["selected"])
         ws.cell(row, col).value = _json_cell(entry["item"])
         ws.cell(row, col + 1).value = _json_cell(entry["selected"])
     _save_workbook(wb, path, payload["revision"])

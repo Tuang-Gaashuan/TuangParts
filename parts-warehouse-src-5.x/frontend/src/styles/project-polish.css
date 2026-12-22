@@ -60,6 +60,7 @@
 .project-sheet .bom-table tr:focus-within td {background:var(--row-hover)}
 .project-sheet .bom-table tr {scroll-margin-top:56px}
 .project-sheet .bom-table select {text-overflow:ellipsis}
+.project-sheet .bom-table .sub-trigger {display:block;font-weight:550;margin-top:5px}
 .project-sheet .bom-table td.numeric {font-weight:550}
 .project-sheet .table-wrap:has(.bom-table) {max-height:none}
 

@@ -79,17 +79,18 @@ export function actionsCount() {
   return b.friends.filter(f=>f.state==="pending" && f.created_by!==uid).length +
     b.loans.filter(l=>needsAttention(l,uid)).length+b.pending.length+(b.syncIssues?.length||0);
 }
-export async function openBom(b, copies) {
+export async function openBom(b, copies, inspectSubstitute=false) {
   try {
+    const inspect=inspectSubstitute?{batchId:b.batchId,index:b.rootIndex,name:b.name,code:b.code}:null;
     if(b.remaining){
       const {remaining}=await get("/api/boms");
       const task=remaining[b.remaining];
       if(!task)return toast("这笔补领已处理，请重新盘点","error");
-      go("outbound",{bom:{...task,id:"",remaining:b.remaining,copies:1}});
+      go("outbound",{bom:{...task,id:"",remaining:b.remaining,copies:1,inspect}});
       return;
     }
     const {item,hold}=await get("/api/boms/get",{id:b.id||b.projectId});
-    go("outbound",{bom:{...item,items:hold?.items||item.items, copies:hold?.copies||copies||item.copies||1,held:!!hold}});
+    go("outbound",{bom:{...item,items:hold?.items||item.items, copies:hold?.copies||copies||item.copies||1,held:!!hold,inspect}});
   } catch {}
 }
 export function createBom() {
@@ -147,7 +148,7 @@ export async function flushCart() {
   saving={pv,job};
   return job;
 }
-export async function appendCart(rows, label="") {
+export async function appendCart(rows, label="", caution="") {
   const pv=state.profileVersion;
   if(!rows.length||!await loadCart()||!await flushCart()||pv!==state.profileVersion) return;
   const snapshot=JSON.stringify(state.cart);
@@ -155,7 +156,7 @@ export async function appendCart(rows, label="") {
   try {next=previewCart(state.cart,rows,label)}
   catch(e){return toast(e.message,"error")}
   const {added,removed,updated,replaced}=next;
-  const text="将 "+rows.length+" 行加入采购清单？本次新增 "+added+" 件，减少 "+removed+" 件。"+
+  const text=caution+"将 "+rows.length+" 行加入采购清单？本次新增 "+added+" 件，减少 "+removed+" 件。"+
     (updated?"\n已有 "+updated+" 行来自同一需求，按本次缺口更新。":"")+
     (replaced?"\n其中 "+replaced+" 行物料已变化，将移除原需求并重新匹配。":"")+
     "\n其他来源和手工数量保留。";

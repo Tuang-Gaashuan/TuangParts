@@ -4,7 +4,7 @@
   --tp-quick: 115ms;
 }
 html:has(.modal-mask, .mobile-open) { overflow: hidden; }
-.rail nav button, .rail nav button em, .settings-rail .tab2 {
+.rail nav button, .rail nav button em, .preference-nav button {
   transition: background-color var(--tp-quick) ease-out, color var(--tp-quick) ease-out;
 }
 .rail-drag { touch-action: none; }
@@ -78,7 +78,7 @@ body > .modal-mask ~ .modal-mask { background: #0e1c3938; }
   .mobile-open .nav-body { overscroll-behavior: contain; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .desk .rail, .desk .shade, .rail nav button, .rail nav button em, .settings-rail .tab2,
+  .desk .rail, .desk .shade, .rail nav button, .rail nav button em, .preference-nav button,
   #app::after, .modal-mask, .modal-mask .modal, .omnibox .matches, .deal-alert, #app .toast.show {
     animation: none;
     transition: none;

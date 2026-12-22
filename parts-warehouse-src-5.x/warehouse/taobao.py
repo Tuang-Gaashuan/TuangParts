@@ -212,13 +212,13 @@ def search(keyword: str, settle: float = 1.6) -> dict:
     return {"ok": True, "url": opened["url"], "items": items, "text": content[:2000]}
 
 # ── 订单读取 ────────────────────────────────────────────────────────────
-ORDER_SPLIT_RE = re.compile(r"订单号[:：]\s*(\d{6,})")
+ORDER_SPLIT_RE = re.compile(r"订单(?:编)?号\s*[:：]\s*(\d{6,})")
 DATE_ONLY_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 # 一件宝贝的价格块：￥实付单价[￥原价]x数量。数量只认紧跟在价格后的 x —— 标题里的
 # X28S、M3x8、10x10cm 之类不会再被当成数量。数字串可能和下一件的标题粘连（x328步进…），
 # 由 _resolve_qtys 用「实付款」反推切分。
-ITEM_PRICE_RE = re.compile(r"￥(\d+(?:\.\d+)?)(?:￥\d+(?:\.\d+)?)?x(\d+)")
-PAID_RE = re.compile(r"实付款￥(\d+(?:\.\d+)?)")
+ITEM_PRICE_RE = re.compile(r"[￥¥]\s*(\d+(?:\.\d+)?)(?:\s*[￥¥]\s*\d+(?:\.\d+)?)?\s*[xX×]\s*(\d{1,12})(?!\d)")
+PAID_RE = re.compile(r"实付款\s*[:：]?\s*[￥¥]\s*(\d+(?:\.\d+)?)")
 # 数量串后面紧跟这些词（或段尾），说明数字已经结束，不存在粘连
 QTY_END_RE = re.compile(r"^(?:$|实付款|退款|运输中|待取件|已签收|待发货|待收货|派送中|已发货|预计|交易|申请|加入购物车|评价)")
 # 每件包含的数量：(5条) 【250颗】 （10个） 3支装 …；只在恰好一个明确数值时才采用
@@ -226,15 +226,16 @@ PACK_RE = re.compile(
     r"[(（【\[]\s*(\d+)\s*(?:条|个|只|颗|片|根|粒|支|pcs|PCS)\s*装?\s*[)）】\]]"
     r"|(\d+)\s*(?:条|个|只|颗|片|根|粒|支|pcs|PCS)装"
 )
-REFUND_ITEM_RE = re.compile(r"退款成功|退款中|已退款")
+REFUND_ITEM_RE = re.compile(r"退款成功|退款中|已退款|退款完成|退货中|部分退款|退货成功")
 STATUS_WORDS = (
     "卖家已发货", "买家已付款", "交易成功", "待发货", "待付款", "待收货", "待评价",
     "已签收", "运输中", "交易关闭", "交易取消", "退款成功", "退款中", "等待买家付款",
 )
 # 不影响入库的状态：关闭/取消/退款/未付款
-CLOSED_WORDS = ("交易关闭", "交易取消", "已关闭")
-REFUND_WORDS = ("退款成功", "退款完成", "退款中", "退款关闭", "已退款")
-UNPAID_WORDS = ("等待买家付款", "待付款", "等待付款")
+CLOSED_WORDS = ("交易关闭", "交易取消", "已关闭", "已取消")
+REFUND_WORDS = ("退款成功", "退款完成", "退款中", "已退款", "退货中", "部分退款", "退货成功")
+UNPAID_WORDS = ("等待买家付款", "待付款", "等待付款", "未付款", "未支付", "待支付")
+RECEIVED = ("已签收", "交易成功", "待评价", "已收货", "交易完成", "已完成")
 
 
 def order_state(status: str) -> str:
@@ -258,7 +259,7 @@ NOISE_RE = re.compile(
 
 def pack_size(title: str) -> int:
     """标题/SKU 里写明的每件数量（"(5条)" → 5）；没有或有多个不同数值时返回 1。"""
-    vals = {int(a or b) for a, b in PACK_RE.findall(title or "")}
+    vals = {int(a or b) for a, b in PACK_RE.findall(title or "") if len(a or b) <= 6}
     vals.discard(0)
     return vals.pop() if len(vals) == 1 and max(vals) <= 100000 else 1
 
@@ -287,11 +288,11 @@ def _clean_title(chunk: str, shop: str) -> str:
     head = re.sub(r"¥\d+(?:\.\d+)?", "\n", chunk)  # 退款金额（半角 ¥）
     head = NOISE_RE.sub("\n", head)
     cands = [c.strip() for c in head.split("\n")]
-    cands = [c for c in cands if len(c) >= 6 and c != shop and not c.startswith(shop + "旺旺")]
+    cands = [c for c in cands if len(c) >= 2 and c != shop and not c.startswith(shop + "旺旺")]
     return max(cands, key=len) if cands else ""
 
 
-def parse_orders(text: str, limit: int = 30) -> list[dict]:
+def parse_orders(text: str, limit: int | None = None) -> list[dict]:
     """从「已买到的宝贝」页面文本里抽商品（一笔订单可能有多件宝贝，每件一条）。
 
     实测页面文本是**扁平的**：一笔订单挤在一行里，形如
@@ -303,32 +304,26 @@ def parse_orders(text: str, limit: int = 30) -> list[dict]:
     """
     if not text:
         return []
-    parts = ORDER_SPLIT_RE.split(text)
+    parts = ORDER_SPLIT_RE.split(re.sub(r"\s+", " ", text))
     # parts = [前置文本, id1, 段1, id2, 段2, ...]
     out, seen = [], set()
     for i in range(1, len(parts) - 1, 2):
         order_id = parts[i].strip()
-        seg = parts[i + 1]
+        seg = parts[i + 1].strip()
         prev = parts[i - 1]
         if order_id in seen:
             continue
         m = DATE_ONLY_RE.findall(prev)
         date = m[-1] if m else ""
-        shop_m = re.match(r"^(.*?)(?:旺旺在线|订单详情|买家已付款|卖家已发货|交易成功)", seg)
-        shop = (shop_m.group(1) if shop_m else seg[:24]).strip()[:40]
-        status = next((w for w in STATUS_WORDS if w in seg), "")
-        if not status:
-            # 关闭/退款这类词常出现在更靠后的位置，单独再扫一遍
-            for w in ("交易关闭", "交易取消", "退款成功", "退款中", "等待买家付款"):
-                if w in seg:
-                    status = w
-                    break
+        shop_m = re.match(r"^(.{1,40}?)(?:旺旺在线|订单详情|买家已付款|卖家已发货|交易成功|交易关闭)", seg)
+        shop = shop_m.group(1).strip() if shop_m else ""
+        status = next((w for w in CLOSED_WORDS + UNPAID_WORDS + STATUS_WORDS + RECEIVED if w in seg), "")
         paid_m = PAID_RE.search(seg)
         paid = float(paid_m.group(1)) if paid_m else None
         body = seg[:paid_m.start()] if paid_m else seg
 
         matches = list(ITEM_PRICE_RE.finditer(body))
-        tokens = [(float(mm.group(1)), mm.group(2), not QTY_END_RE.match(body[mm.end():]))
+        tokens = [(float(mm.group(1)), mm.group(2), not body[mm.end():].startswith(" ") and not QTY_END_RE.match(body[mm.end():]))
                   for mm in matches]
         qtys = _resolve_qtys(tokens, paid)
         items, cursor = [], 0
@@ -338,19 +333,21 @@ def parse_orders(text: str, limit: int = 30) -> list[dict]:
             title = _clean_title(chunk, shop)
             if not title:
                 continue
-            item_status = "退款成功" if REFUND_ITEM_RE.search(chunk) and len(matches) > 1 else status
+            refund = REFUND_ITEM_RE.search(seg if len(matches) == 1 else chunk)
+            item_status = refund.group(0) if refund else status
             pack = pack_size(title)
             items.append({
                 "date": date, "orderId": order_id, "lineNo": len(items), "shop": shop,
                 "title": title, "price": mm.group(1),
-                "buy_qty": q, "pack": pack, "qty": str(max(1, min(q * pack, 9999))),
+                "buy_qty": q, "pack": pack, "qty": str(q * pack),
+                "needsQtyReview": (_g and len(digits) > 1) or q * pack > 9999,
                 "status": item_status, "state": order_state(item_status),
             })
         if not items:
             continue
         seen.add(order_id)
         out.extend(items)
-        if len(seen) >= limit:
+        if limit and len(seen) >= limit:
             break
     return out
 
@@ -373,7 +370,8 @@ def read_orders(max_len: int = 20000, settle: float = 2.0, attempts: int = 3) ->
             _run("scroll_page", {"deltaY": 600})
     note = ""
     if not items:
-        sample = content[:160].replace("\n", " ")
-        note = f"没解析到订单（页面文本 {len(content)} 字）：{sample}"
+        note = "没有读到商品。请在淘宝桌面版登录并打开「已买到的宝贝」，也可粘贴订单或导入表格。"
+    elif len(content) >= max_len:
+        note = "仅读取到当前已加载的部分记录，较早订单可分批粘贴或导入表格。"
     return {"ok": True, "items": items, "count": len(items),
             "chars": len(content), "note": note}

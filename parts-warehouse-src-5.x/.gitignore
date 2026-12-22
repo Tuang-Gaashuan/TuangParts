@@ -23,3 +23,5 @@ ledger.jsonl
 *.sqlite*
 .idea/
 .vscode/
+coupons-v1.json
+.market/

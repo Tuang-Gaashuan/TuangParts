@@ -4,10 +4,10 @@ import json
 import os
 from datetime import datetime
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from api import body, ctx, fail, ok
-from warehouse import taobao
+from warehouse import order_import, taobao
 
 bp = Blueprint("purchase", __name__)
 
@@ -33,7 +33,20 @@ def search():
 
 @bp.post("/api/taobao/orders")
 def orders():
-    return jsonify(taobao.read_orders())
+    if request.files:
+        file = next(iter(request.files.values()))
+        items = order_import.read_file(file.read(), file.filename or "")
+        note = ""
+    elif "text" in body():
+        items = order_import.read_text(str(body().get("text") or ""))
+        note = ""
+    else:
+        result = taobao.read_orders()
+        if not result.get("ok") or not result.get("items"):
+            return fail(result.get("error") or result.get("note") or "没有读到订单，请改用粘贴或表格导入。")
+        items = result["items"]
+        note = result.get("note", "")
+    return ok(items=order_import.annotate(ctx().data_dir, items), count=len(items), note=note)
 
 
 @bp.post("/api/purchase/export")

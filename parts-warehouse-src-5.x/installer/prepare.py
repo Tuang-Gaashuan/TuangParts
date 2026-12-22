@@ -36,10 +36,10 @@ for pack in distributions():
         dst=target/fname
         if dst.exists() and dst.read_bytes()!=path.read_bytes():dst=target/(hashlib.sha256(str(f).encode()).hexdigest()[:7]+"-"+fname)
         shutil.copyfile(path,dst)
-notes="""TuangParts 5.2.6 协作版
-基于提供的 TuangParts 5.0.0 源码，并复用 TuangParts 4.0.2 中的标签识别等逻辑。
+notes="""TuangParts 5.2.9 协作版
+5.0.0 起由 n0nazur4 开发维护，复用 TuangParts 4.0.2 中的标签识别等逻辑。
 4.0.2 附带的 MIT 许可和作者署名保存在 LICENSE-4.0.2。
-此本地改造包不是上游官方发行包。原项目、各依赖、模组和识别模型的权利与许可分别归原作者。
+此包由 n0nazur4/TuangParts 发布。原项目、各依赖、模组和识别模型的权利与许可分别归原作者。
 随包许可材料保存在 _internal/licenses 及各组件自身的目录中。
 前端使用 Vue 3，后端基于 Python 3.12，使用 Flask、openpyxl、pywebview 等。
 OCR 使用 RapidOCR、ONNX Runtime 与随包的文本检测、方向分类和文字识别模型。

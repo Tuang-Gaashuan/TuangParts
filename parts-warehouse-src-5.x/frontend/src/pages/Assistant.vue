@@ -4,6 +4,7 @@ import {state,go,findFriend,ask,toast} from "../state.js"
 import {DESKTOP,post,get} from "../api.js"
 import {loadCart,flushCart,appendCart,number,partText,openBom} from "../flows.js"
 import {native,openMarket,startStudio} from "../market.js"
+import {issueText,openRestock} from "../components/stock.js"
 import "../styles/project-polish.css"
 import Modal from "../components/Modal.vue"
 const d=ref(null),loadErr=ref(""),running=ref(false),source=ref("bom"),selected=ref(),finding=ref(false),hits=ref(null),lookupErr=ref("")
@@ -24,7 +25,7 @@ const offers=computed(()=>d.value?.coupons.filter(c=>c.eligible&&(c.relevant||c.
 const prompts={buy:"用 tuangparts 的 procurement_brief 查我的本地仓库，先核库存、项目缺口和已列采购，再按已领券、实际起购量、运费门槛、降价失券和历史报价建议怎么买料。未核实的替代料不要自动选。只读，不下单。",stock:"用 tuangparts 的 inventory_summary、purchase_needs 帮我盘点本机库存，区分可用、预留和缺货，列出需要核对的物料。",coupons:"用 tuangparts 的 coupon_opportunities 和 check_checkout 看已领券、匹配需求的公开券和凑单机会。比较折后金额和失券风险。不要把公开券当成已领，不自动领券或买料。"}
 const kind=ref("buy")
 const configText=computed(()=>link.value?JSON.stringify({mcpServers:{tuangparts:{command:link.value.command[0],args:link.value.command.slice(1)}}},null,2):"")
-const inCart=r=>r.source!=="cart"&&r.listedQty===r.qty
+const inCart=r=>r.source!=="cart"&&r.listedQty>=r.qty
 let seq=0,readSeq=0,friendSeq=0
 async function load(){
  const id=++readSeq
@@ -48,7 +49,7 @@ async function load(){
 async function findForRow(r){
  if(stale.value||preparing.value)return
  if(!state.user||r.source!=="bom"||!r.batchId||!Number.isInteger(r.rootIndex)||(!r.projectId&&!r.remaining)){
-   return findFriend(r,r.qty)
+   return findFriend(r,r.source==="low"?r.unlistedQty:r.qty)
  }
  const id=++friendSeq
  preparing.value=r;friendError.value=""
@@ -133,7 +134,7 @@ async function choose(p){
  const r=selected.value
  if(!r||inCart(r)||r.source==="cart")return
  if(!await ask("使用 "+p.code+" · "+p.model+"？\n"+p.brand+" · "+p.package+" · "+p.fit.note+"\n需求 "+r.qty+" 件，预计实购 "+p.fit.planned+" 件。请核对品牌、规格和用途。",{okText:"核对无误"}))return
- await appendCart([{...r,original:r,code:p.code,brand:p.brand,package:p.package||r.package}],r.label)
+ await appendCart([{...r,qty:r.targetQty??r.qty,original:r,code:p.code,brand:p.brand,package:p.package||r.package}],r.label)
  selected.value=null
 }
 </script>
@@ -152,7 +153,7 @@ async function choose(p){
    <div class="count-line"><span><b>{{number(d.summary.available)}}</b> 件可用</span><span>{{number(d.summary.reserved)}} 件已预留</span><span>{{number(d.summary.unclassified)}} 条待归类</span></div>
    <div class="market-tabs"><button v-for="[v,t] in opts" :key="v" :aria-pressed="source===v" @click="source=v">{{t}} <em>{{d.needs.counts[v]||0}}</em></button></div>
    <div class="need-filter">
-     <p class="deal-caption">{{source==="low"?"按在库量计算，补货建议可能与项目需求重复。":source==="bom"?"每批独立核算，已列采购在到货前仍算缺料。":"确认 C 编码后，可按起购量和已领券试算。"}}</p>
+     <p class="deal-caption">{{source==="low"?"电子元件和常备料，含已列齐项。芯片下限 2 件，其他 10 件，常备按自定下限。领空或重叠的物料请单独核对。":source==="bom"?"每批独立核算，已列采购在到货前仍算缺料。":"确认 C 编码后，可按起购量和已领券试算。"}}</p>
      <select v-if="source==='bom'&&batches.length>1" v-model="batch" aria-label="筛选备料批次">
        <option value="">全部批次 · {{batches.length}}</option>
        <option v-for="r in batches" :key="r.batchId" :value="r.batchId">{{r.label}} · {{r.batchId.slice(-6)}}</option>
@@ -169,19 +170,21 @@ async function choose(p){
    <div class="need-row">
     <div><b :title="r.name">{{r.name||r.code||"未填写"}}</b><small :title="partText(r)">{{[r.package,r.brand,r.code,r.spec].filter(Boolean).join(" · ")||r.label}}</small>
       <small v-if="source==='bom'">本机可配 {{number(r.allocated)}} / {{number(r.required)}} 件 <span v-if="r.friendQty" class="good"> · 好友实领 {{r.friendQty}} 件</span></small>
+      <small v-if="source==='low'&&r.issueCount" :title="'最近领用 '+r.lastIssued">{{r.depleted?"已领空 · ":r.frequent?"常用 · ":""}}{{issueText(r)}}</small>
       <small v-if="r.reviewReason||r.creditWarning" class="warn">{{r.reviewReason||r.creditWarning}}</small>
-      <button v-if="r.alternatives?.length" class="local-alt" @click="openBom(r)">
-        <span><svg class="ic"><use href="#i-box-in"/></svg>本库有同封装候选 · 先核对 →</span>
-        <span v-for="(x,j) in r.alternatives" :key="j">{{[x.name,x.package,x.brand].filter(Boolean).join(' · ')}}，剩 {{number(x.available)}} 件<br>{{x.reason}}，尚未抵扣缺口</span>
+      <button v-if="r.alternatives?.length" class="local-alt" :disabled="stale" @click="openBom(r,undefined,true)">
+        <span><svg class="ic"><use href="#i-box-in"/></svg>核对本库替代料 · 尚未抵扣缺口 →</span>
+        <span v-for="(x,j) in r.alternatives" :key="j">{{[x.name,x.package,x.brand,x.code].filter(Boolean).join(' · ')}}，可用 {{number(x.available)}} 件<br>{{x.basis}} · {{x.reason}}</span>
       </button>
     </div>
-    <div class="need-qty"><b class="numeric" :class="{warn:source==='bom'}">{{source==="bom"?"缺 ":source==="low"?"建议补 ":""}}{{r.qty>0?number(r.qty)+' 件':'待核对'}}</b>
-      <small v-if="source==='low'">在库 {{number(r.onHand)}} · 下限 {{number(r.threshold)}}</small>
+    <div class="need-qty"><b class="numeric" :class="{warn:source==='bom'}">{{source==="bom"?"缺 ":source==="low"?"缺 ":""}}{{r.qty>0?number(r.qty)+' 件':'待核对'}}</b>
+      <small v-if="source==='low'">可用 {{number(r.available)}} · 预留 {{number(r.held)}} · 下限 {{number(r.threshold)}}</small>
       <small v-if="source==='cart'">{{r.linkedQty?'已关联 '+number(r.linkedQty)+' 件':'未关联项目或补货'}}</small>
       <small v-else-if="r.listedQty" :class="{good:inCart(r)}">已列 {{number(r.listedQty)}} · {{r.listedQty>r.qty?"多列 "+number(r.listedQty-r.qty):r.unlistedQty?"还需列 "+number(r.unlistedQty):"已列齐"}}</small>
     </div>
-    <div class="need-act"><button class="link" :disabled="!r.qty||stale||!!preparing" @click="findForRow(r)">{{preparing===r?"核对中":"找好友"}}</button>
+    <div class="need-act"><button class="link" :disabled="!r.qty||stale||!!preparing||(source==='low'&&!r.unlistedQty)" @click="findForRow(r)">{{preparing===r?"核对中":"找好友"}}</button>
     <button class="btn btn-sm" v-if="source==='cart'||inCart(r)" @click="go('purchase')">{{source==="cart"?"去配单":"查看清单"}}</button>
+    <button class="btn btn-sm" v-else-if="source==='low'&&r.review" @click="openRestock(r)">核对补货</button>
     <button class="btn btn-sm" v-else :disabled="!r.qty||stale" @click="lookup(r)">{{r.listedQty?"更新需求":"找料号"}}</button></div>
    </div>
    </template>
@@ -229,7 +232,7 @@ async function choose(p){
    <div>起购 {{part.minBuy}}<small>预计实购 {{part.fit.planned}}</small></div>
    <button class="btn btn-sm" @click="choose(part)">选用</button>
   </div>
-  <div class="modal-actions"><button class="btn" @click="closeLookup">取消</button><button class="btn btn-blue" @click="async()=>{await appendCart([selected],selected.label);closeLookup()}">仅加入需求</button></div>
+  <div class="modal-actions"><button class="btn" @click="closeLookup">取消</button><button class="btn btn-blue" @click="async()=>{await appendCart([{...selected,qty:selected.targetQty??selected.qty}],selected.label);closeLookup()}">仅加入需求</button></div>
  </Modal>
 </section>
 </template>

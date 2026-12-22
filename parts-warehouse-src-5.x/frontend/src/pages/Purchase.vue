@@ -3,16 +3,17 @@ import {ref,computed,onActivated,watch,nextTick} from "vue";
 import {get,post,openPath,DESKTOP} from "../api.js";
 import {state,go,ask,toast,changed,findFriend} from "../state.js";
 import {loadCart,markCart,flushCart,newId,number,quantity,partText} from "../flows.js";
-import {openMarket,startStudio} from "../market.js";
+import {openMarket,native,money} from "../market.js";
 import {sourceTotal,resizeSources} from "../cartSources.js";
 import CategoryPicker from "../components/CategoryPicker.vue";
 import StudioBatch from "../components/StudioBatch.vue";
 import StudioRisk from "../components/StudioRisk.vue";
 import Checkout from "../components/Checkout.vue";
+import PricedBatch from "../components/PricedBatch.vue";
+import PurchaseReview from "../components/PurchaseReview.vue";
 import Modal from "../components/Modal.vue";
-const tab=ref("cart"), status=ref(null), studio=ref(null),path=ref(""),config=ref(false),linkError=ref(""),busy=ref("");
+const tab=ref("cart"), status=ref(null), studio=ref(null),linkError=ref(""),busy=ref("");
 const review=ref(null),match=ref(null),found=ref(null),stage=ref(null),project=ref(""),receiving=ref(null),request=ref(""),name=ref("");
-const money=cents=>"¥"+(Number(cents||0)/100).toFixed(2);
 const batch=ref(false),verifyCost=ref(false);
 const reviewTest=computed(()=>review.value?.quote?.scenarios.find(x=>x.dropPercent===review.value.quote.dropPercent));
 const reviewLines=computed(()=>review.value?.quote?.lines.map(x=>({code:x.code,qty:x.actual})));
@@ -23,7 +24,9 @@ const codeOK=it=>/^C\d{3,12}$/.test(it.code||"");
 const readyRow=it=>quantity(it.qty)&&codeOK(it);
 const remaining=computed(()=>state.cart.filter(it=>!readyRow(it)).length);
 const canStage=computed(()=>state.cart.length&&!remaining.value);
-const total=computed(()=>state.cart.reduce((n,it)=>n+(quantity(it.qty)?Number(it.qty):0),0));
+const placeholder=it=>(!it.qty||Number(it.qty)===1)&&!it.sources?.length&&
+ ![it.name,it.spec,it.package,it.brand,it.code,it.confirmedModel].some(x=>x?.trim());
+const total=computed(()=>state.cart.reduce((n,it)=>n+(!placeholder(it)&&quantity(it.qty)?Number(it.qty):0),0));
 const openQty=computed(()=>receiving.value?.items.reduce((n,it)=>n+Math.max(0,it.actualQuantity-it.received),0)||0);
 const receiptQty=computed(()=>itemsIn.value.reduce((n,it)=>n+Number(it.qty),0));
 async function focusCell(index, name){
@@ -56,31 +59,37 @@ const itemsIn=computed(()=>receiving.value?.items.filter(x=>x.qty>0)||[]);
 const kw=it=>[it.name,it.package,it.spec].filter(Boolean).join(" ");
 const saved=computed(()=>!state.cartReady?"加载中":state.cartConflict?"需处理冲突":state.cartBusy?"保存中":state.cartDirty?"未保存":"已保存到本机");
 const net=computed(()=>studio.value?"已连接":busy.value==="status"?"连接中…":"未连接");
-let requestSignature="";
+let requestSignature="",connectionVersion=0;
+function settings(){state.settingsTab="studio";state.settingsOpen=true}
+function resetStudio(){
+ connectionVersion++;requestSignature="";
+ receiving.value=stage.value=review.value=match.value=studio.value=null;
+ project.value=request.value=receiptError.value=linkError.value="";batch.value=false;
+ if(tab.value==="stage")tab.value="cart";
+}
+watch(()=>state.settings?.studio_dir,(v,old)=>{
+ if(old===undefined||v===old)return;
+ resetStudio();
+ if(state.page==="purchase"&&!busy.value)connect();
+});
 async function connect(){
  if(busy.value)return;
  busy.value="status"; linkError.value="";
  try{
-   studio.value=await get("/api/studio/status",null,{quiet:true});
-   path.value=studio.value.home;config.value=false;
+   const id=connectionVersion;
+   const result=await get("/api/studio/status",null,{quiet:true});
+   if(connectionVersion!==id)return;
+   if(studio.value?.connection && studio.value.connection!==result.connection)resetStudio();
+   studio.value=result;
  }catch(e){studio.value=null;linkError.value=e.message}
  finally{busy.value=""}
 }
 onActivated(async()=>{
  if(state.cartLabel){name.value=state.cartLabel;tab.value="cart";state.cartLabel=""}
  await readCart();
- if(!studio.value&&!linkError.value){path.value=state.settings?.studio_dir||"";connect()}
+ if(!studio.value&&!linkError.value)connect()
  if(!status.value)try{status.value=await get("/api/taobao/status",null,{quiet:true})}catch{}
 });
-async function chooseDir(){const v=await window.pywebview.api.choose_dir();if(v)path.value=v}
-async function configure(){
- if(!await ask("确认使用此电脑上你信任的 PartsStudio 安装目录？\n"+(path.value||"使用随包配置或环境变量")+"\n连接时会运行该目录随附的工作台接口。"))return;
- try{
-   state.settings=(await post("/api/settings",{studio_dir:path.value.trim()})).settings;
-   receiving.value=null;project.value="";stage.value=null;request.value="";
-   await connect();
- }catch{}
-}
 function add(){
  state.cart.push({name:"",brand:"",package:"",spec:"",qty:1,code:""});
  markCart();focusCell(state.cart.length-1,"采购型号");
@@ -150,8 +159,9 @@ async function send(){
  const payload={name:name.value.trim()||"TuangParts 缺料",items:order};
  busy.value="review";
  try{
-   const snapshot=JSON.stringify(state.cart);
+   const id=connectionVersion, snapshot=JSON.stringify(state.cart);
    const result=await post("/api/studio/review",payload);
+   if(id!==connectionVersion)return;
    if(snapshot!==JSON.stringify(state.cart))return toast("核对期间清单已更改，请重新提交","error");
    review.value={...result,payload,snapshot};
  }catch{}finally{busy.value=""}
@@ -161,12 +171,14 @@ async function submitReview(){
  if(review.value.snapshot!==JSON.stringify(state.cart)||state.cartConflict){
    review.value=null;return toast("采购清单已变化，请重新核对。","error");
  }
- const {payload,digest}=review.value;
+ const {payload,digest,quote}=review.value, id=connectionVersion;
  const signature=JSON.stringify(payload);
  if(!request.value||requestSignature!==signature){request.value=newId();requestSignature=signature}
  busy.value="stage";
  try{
-   stage.value=await post("/api/studio/stage",{...payload,digest,request_id:request.value});
+   const result=await post("/api/studio/stage",{...payload,digest,request_id:request.value});
+   if(id!==connectionVersion)return toast("方案已发到切换前的工作台，请在原项目库确认");
+   stage.value={...result,estimate:quote?.complete?quote:null};
    project.value=stage.value.project;tab.value="stage";request.value="";receiving.value=null;review.value=null;
    toast("方案已提交至 PartsStudio，等待你确认");
  }catch{review.value=null}finally{busy.value=""}
@@ -182,7 +194,9 @@ async function read(){
  if(itemsIn.value.length&&!await ask("重新读取会清除已填的本次实收数量和库位。继续？"))return;
  busy.value="read";receiptError.value="";
  try{
-   const r=await post("/api/studio/read",{id:project.value});
+   const id=connectionVersion;
+   const r=await post("/api/studio/read",{id:project.value,connection:studio.value?.connection});
+   if(id!==connectionVersion)return;
    r.req=newId();
    r.items=r.items.map(x=>({...x,qty:0,location:"",sub:x.sub||"未分类"}));
    receiving.value=r;
@@ -206,26 +220,27 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
 <template>
 <section class="purchase-page">
   <div class="page-title">
-    <div><h1>采购与收货</h1><p>从缺料到采购方案，按实际到货数量分批入库。</p></div>
-    <button class="btn" @click="config=!config"><span :class="['live-dot',{muted:!studio}]"></span>PartsStudio · {{net}}<svg class="ic ic-sm"><use href="#i-chevron-down"/></svg></button>
+    <div><h1>采购与收货</h1><p>{{tab==='sheets'?'按表内单价和拟购量复核，分批计券，无需连接 PartsStudio。':'从缺料到采购方案，按实际到货数量分批入库。'}}</p></div>
+    <button v-if="tab!=='sheets'" class="btn" @click="settings" title="工作台连接设置" :disabled="!!busy">
+      <span :class="['live-dot',{muted:!studio}]"></span>PartsStudio · {{net}}<template v-if="studio?.release?.build"> · b{{studio.release.build}}</template>
+      <svg class="ic ic-sm"><use href="#i-sliders"/></svg>
+    </button>
   </div>
-  <div v-if="linkError&&!config" class="notice">{{linkError}} <button class="link" @click="config=true">设置连接</button> <button class="link" @click="connect">重试</button> <button class="link" v-if="DESKTOP" @click="async()=>{if(await startStudio())connect()}">启动工作台</button></div>
-  <div v-if="config" class="sheet breathing">
-    <h3>本机 PartsStudio</h3><p class="hint">先启动工作台并启用外部 Agent 接入，再选择含 launcher.mjs 的安装目录。此设置适用于本机全部仓库。</p>
-    <div class="actions"><input class="grow" v-model="path" placeholder="PartsStudio 安装目录" aria-label="PartsStudio 安装目录"><button v-if="DESKTOP" class="btn" @click="chooseDir">浏览</button><button class="btn btn-blue" :disabled="!!busy" @click="configure">保存并连接</button></div>
-    <p v-if="linkError" class="bad">{{linkError}}</p>
-    <p v-if="studio" class="hint">本地目录 {{number(studio.catalog.parts)}} 款 · {{studio.catalog.brands}} 个品牌 · 数据构建于 {{studio.catalog.builtAt?.slice(0,10)}}</p>
-  </div>
+  <div v-if="tab!=='sheets'&&linkError" class="notice">{{linkError}} <button class="link" @click="settings">设置连接</button> <button class="link" @click="connect">重试</button></div>
+  <div v-else-if="tab!=='sheets'&&studio?.catalogMismatch" class="notice">当前商品库与安装包所附版本不同，请核对更新记录。 <button class="link" @click="settings">查看版本</button></div>
   <div class="tabbar" role="group" aria-label="采购视图">
     <button :class="{current:tab==='cart'}" @click="tab='cart'">采购清单 <em>{{state.cart.length}}</em></button>
+    <button :class="{current:tab==='sheets'}" :aria-pressed="tab==='sheets'" @click="tab='sheets'">采购表复核</button>
     <button v-if="stage" :class="{current:tab==='stage'}" @click="tab='stage'">方案预览</button>
     <button :class="{current:tab==='receive'}" @click="tab='receive';connect()">项目收货</button>
   </div>
+  <PurchaseReview v-show="tab==='sheets'"/>
   <template v-if="tab==='cart'">
     <div class="actions breathing">
       <button class="btn btn-sm" :disabled="!state.cartReady||!!busy" @click="add">＋ 添加一行</button>
       <button v-if="unmatched" class="btn btn-sm" :disabled="!studio||!!busy||state.cartConflict" @click="openBatch">批量匹配料号</button>
       <button class="btn btn-sm" @click="openMarket()"><svg class="ic"><use href="#i-ticket"/></svg>用券试算</button>
+      <PricedBatch v-if="state.cart.length" compact :disabled="!!busy&&busy!=='status'"/>
       <button class="btn btn-sm" :disabled="!state.cart.length" @click="exportList">导出清单</button>
       <button class="btn btn-sm btn-ghost" v-if="state.cart.length" @click="clear">清空</button>
       <span class="spacer"></span>
@@ -279,12 +294,14 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
       </div>
       <p class="hint">{{canStage?"在工作台确认后再到「项目收货」读取。":"给每行填写正整数数量并选择立创 C 编码后可提交。"}} 报价与库存是历史快照，请在商城复核。</p>
     </div>
-    <p class="hint">淘宝客户端{{status?.clientRunning?"运行中":status?.path?"未运行":"未连接"}} · 仅点击比价时查询商品。导出文件保存在当前仓库的「采购清单」目录。</p>
+    <p class="hint"><button class="link" @click="go('intake',{intakeTab:'orders'})">导入淘宝订单 →</button>　淘宝客户端{{status?.clientRunning?"运行中":status?.path?"未运行":"未连接"}} · 仅点击比价时查询商品。导出文件保存在当前仓库的「采购清单」目录。</p>
   </template>
   <template v-else-if="tab==='stage'&&stage">
     <div class="sheet breathing">
       <div class="row-title"><h2>{{stage.name}}</h2><span class="tag amber">待工作台确认</span></div>
-      <p>历史报价合计 <b class="price">{{money(stage.amount)}}</b> · 未含运费</p>
+      <p>工作台项目金额 <b class="price">{{stage.amount==null?'待核实':money(stage.amount)}}</b><template v-if="stage.estimate&&stage.amount!=null"> · 原清单单批试算 <b>{{money(stage.estimate.payCents)}}</b></template> · 未含运费</p>
+      <p v-if="stage.estimate&&stage.amount!=null" class="hint">项目按工作台阶梯价计算。单批试算按原清单的实购量和本机已领券计算，最终以商城结算为准。</p>
+      <button v-if="DESKTOP&&studio?.release?.kind==='desktop'" class="btn btn-sm" @click="native('studio-window').catch(()=>{})">打开工作台确认</button>
       <p class="hint">请在 PartsStudio 打开同名项目，点击「外部 Agent 方案」复核并应用。实物到货后再登记收货。没有提交商城订单。</p><p v-if="stage.warning" class="warn">{{stage.warning}}</p>
       <StudioRisk :plan="stage" :key="stage.preview"/>
     </div>
@@ -292,7 +309,7 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
       <tbody><tr v-for="it in stage.items" :key="it.itemId"><td>{{it.model}}<small>{{it.code}} · {{it.package}} · {{it.brand}}</small></td><td>{{it.requestedQuantity}}</td><td>{{it.minimumQuantity}} / {{it.quantityMultiple}}</td><td class="strong">{{it.actualQuantity}}</td><td :class="{warn:it.stock<it.actualQuantity}">{{it.stock}}</td><td>{{money(it.amountCents)}}</td></tr></tbody>
     </table></div>
   </template>
-  <template v-else>
+  <template v-else-if="tab==='receive'">
     <div class="sheet breathing">
       <div class="actions">
         <select :value="project" :disabled="!!busy" class="grow" aria-label="选择工作台项目" @change="switchProject"><option value="">选择已应用方案的 PartsStudio 项目</option><option v-for="p in studio?.projects||[]" :key="p.id" :value="p.id">{{p.name}} · {{p.items}} 行 · {{p.updatedAt?.slice(0,10)}} · {{p.id.slice(0,6)}}</option></select>
@@ -319,7 +336,8 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
   <StudioBatch v-if="batch" @close="batch=false" @apply="applyBatch"/>
   <Modal v-if="review" wide @close="!busy&&(review=null)">
     <div class="row-title"><h3>核对采购方案</h3><span class="tag">{{review.distinct}} 种料号</span></div>
-    <p class="hint">即将在 PartsStudio 新建「{{review.payload.name}}」。同编码会合并，预计配单量按每个编码合计。请核对型号、规格和封装。</p>
+    <p v-if="review.missingCodes?.length" role="alert" class="notice">工作台仅匹配 {{review.covered}} / {{review.distinct}} 种料号，{{review.missingCodes.length}} 种待补全。请查看下方逐行原因。</p>
+    <p class="hint">方案「{{review.payload.name}}」按相同编码合计配单量。请核对型号、规格和封装。</p>
     <div class="pick-list review-list">
       <div v-for="(it,i) in review.lines" :key="i" class="line">
         <div class="spacer"><b>{{it.need||it.code}} × {{it.qty}} → {{it.model}}</b>
@@ -331,12 +349,17 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
     </div>
     <section class="review-cost" v-if="review.quote?.complete">
      <div class="actions"><b>按本机已领券估计 {{money(review.quote.payCents)}}</b><span class="spacer"></span><button class="link" @click="verifyCost=true" :disabled="!!busy">核对商城折后价</button></div>
+     <p v-if="review.quote.lines.some(x=>x.bomEstimate&&!x.entered)" class="hint">BOM 折后估价按实购量计算。工作台普通项目按阶梯原价显示，金额可能不同。</p>
      <p v-if="review.quote.enteredCount" class="hint">已填 {{review.quote.enteredCount}} 行折后券前价。工作台仍按历史报价生成方案。</p>
      <p v-else-if="!review.quote.applied.length" class="hint">未计入可抵扣券。请在「立创领券」核实持券情况。</p>
      <p class="warn" v-if="reviewTest?.lost.length">未填行再降 {{reviewTest.dropPercent}}% 将失去 {{reviewTest.lost.length}} 张原券，预计要付 {{money(reviewTest.payCents)}}。点上方核价可看差额。</p>
      <p v-for="x in review.quote.lost" :key="x.key" class="warn">{{x.name}}{{x.reason}}，差 {{money(x.gapCents)}}</p>
     </section>
-    <p v-if="review.blocked" class="notice bad">有明确冲突或未知起购量，请返回修改料号后再提交。</p>
+    <details v-if="review.quote?.issues?.length" class="hint">
+      <summary>{{review.quote.issues.length}} 项报价待核</summary>
+      <p v-for="(issue,i) in review.quote.issues" :key="i">{{issue.code}} · {{issue.error}}</p>
+    </details>
+    <p v-if="review.blocked" class="notice bad">{{review.missingCodes?.length?'存在未匹配的料号':'有明确冲突或未知起购量'}}，请返回修改料号后再提交。</p>
     <p v-else class="notice">使用历史报价。你仍需在 PartsStudio 确认方案，生成方案不会下单或增加库存。</p>
     <div class="modal-actions"><button class="btn" :disabled="!!busy" @click="review=null">返回修改</button>
       <button class="btn btn-blue" :disabled="!!busy||review.blocked" @click="submitReview">{{busy?"正在生成方案…":"生成待确认方案"}}</button></div>

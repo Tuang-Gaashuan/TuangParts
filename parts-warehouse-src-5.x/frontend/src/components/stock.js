@@ -9,7 +9,19 @@ export function pieces(it) {
 }
 
 export const available = it => Math.max(0, pieces(it) - (it.held || 0))
-export const needed = it => Math.max(1, (it.threshold || 0) - pieces(it))
+export const needed = it => it.lowKey ? it.unlistedQty : 1
+
+// 主动核对某行时清除旧筛选。普通导航仍保留用户离开时的视图。
+export const restockTarget = ref(null)
+export function openRestock(it) {
+  restockTarget.value = {profile:state.profileVersion, name:it.name, lowKey:it.lowKey,
+    mode:it.unlistedQty ? "pending" : it.gap ? "covered" : "pinned"}
+  go("lowstock")
+}
+
+export function issueText(it) {
+  return it.issueCount ? `近 90 天领用 ${it.issueCount} 笔 · ${it.usedQty} 件` : ""
+}
 
 // 合并库存只对缺料提出建议。逐行共用一次分配，自动核料不会发起申请或扣减。
 export function useCoverage(lines) {

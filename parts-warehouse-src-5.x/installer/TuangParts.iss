@@ -1,6 +1,6 @@
 ﻿; 沿用原版安装标识、路径和快捷方式。只分发明确收集的程序文件。
 #ifndef VERSION
-  #define VERSION "5.2.6"
+  #define VERSION "5.2.9"
 #endif
 #ifndef Stage
   #error "请先执行 python installer/build.py"
@@ -107,13 +107,36 @@ begin
        SW_HIDE, ewWaitUntilTerminated, ExitCode);
 end;
 
+function ExistingVersion: String;
+var
+  Path, Version: String;
+begin
+  Result := '';
+  Path := ExpandConstant('{app}\TuangParts.exe');
+  if not GetVersionNumbersString(Path, Version) then exit;
+  // 5.2.7 的字符串版本正确，数字资源误沿用了 5.2.6。只修正这一个已发布的程序。
+  if Version = '5.2.6.0' then begin
+    try
+      if Uppercase(GetSHA256OfFile(Path)) = 'A1B0C6F07ED84B231DB8DD649BCC597F8C7E6599D43F031F88303531FEC1D526' then
+        Version := '5.2.7.0';
+    except
+      Log('Could not identify the legacy build. Using its numeric version.');
+    end;
+  end;
+  if Copy(Version, Length(Version)-1, 2) = '.0' then
+    SetLength(Version, Length(Version)-2);
+  Result := Version;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Path: String;
+  Path, Previous: String;
   I: Integer;
 begin
   ReleaseLease;
   Result := '';
+  Previous := ExistingVersion;
+  if Previous <> '' then Log('TuangParts upgrade ' + Previous + ' -> {#VERSION}');
   Path := ExpandConstant('{app}\TuangParts-MCP.exe');
   if not FileExists(Path) then exit;
   WizardForm.PreparingLabel.Caption := '正在等待本机查料完成，随后将自动继续…';
@@ -143,10 +166,12 @@ procedure ShowUpgradeSummary;
 var
   Version, Summary: String;
 begin
-  if not GetVersionNumbersString(ExpandConstant('{app}\TuangParts.exe'), Version) then exit;
-  if Copy(Version, Length(Version)-1, 2) = '.0' then
-    SetLength(Version, Length(Version)-2);
-  Summary := 'TuangParts  ' + Version + '  →  {#VERSION}';
+  Version := ExistingVersion;
+  if Version = '' then exit;
+  if Version = '{#VERSION}' then
+    Summary := '重新安装 TuangParts {#VERSION}'
+  else
+    Summary := 'TuangParts  ' + Version + '  →  {#VERSION}';
   if Pos(ExpandConstant('{app}'), WizardForm.ReadyMemo.Text) = 0 then
     Summary := Summary + #13#10 + ExpandConstant('{app}');
   Summary := Summary + #13#10#13#10 + '保留原仓库、设置和查料授权。请先保存工作并关闭桌面窗口。';

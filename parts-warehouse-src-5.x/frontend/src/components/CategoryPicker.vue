@@ -94,9 +94,9 @@ onBeforeUnmount(()=>clearTimeout(timer))
 <Teleport to="body">
  <Modal v-if="open" @close="open=false">
   <div class="chooser-head"><h3>选择分类</h3><button class="iconbtn" type="button" aria-label="关闭分类选择" @click="open=false"><svg class="ic"><use href="#i-x"/></svg></button></div>
-  <p class="hint" v-if="item?.name">{{item.name}} · {{item.package||item.brand||"本机建议"}}</p>
+  <p class="hint" v-if="item?.name" :title="[item.name,item.package||item.brand].filter(Boolean).join(' · ')">{{item.name}} · {{item.package||item.brand||"本机建议"}}</p>
   <div class="chooser-tools">
-   <input ref="search" v-model="q" type="search" role="combobox" aria-expanded="true" aria-controls="tp-cat-options" :aria-activedescendant="'tp-cat-'+index" aria-label="搜索分类或型号" placeholder="输入型号、俗称或分类，如 TXU0202、红轴" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="submit">
+   <input ref="search" v-model="q" type="search" role="combobox" aria-expanded="true" aria-controls="tp-cat-options" :aria-activedescendant="'tp-cat-'+index" aria-label="搜索分类或型号" placeholder="型号或分类" title="支持型号、俗称或分类，如 TXU0202、红轴" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="submit">
    <select v-model="group" aria-label="限定大类"><option value="">全部大类</option><option v-for="g in groups" :key="g">{{g}}</option></select>
   </div>
   <div class="chooser-caption"><span>{{q||group?'找到 '+sorted.length+' 个分类':'推荐和常用优先'}}</span><span>↑ ↓ 选择　回车确认</span></div>

@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from types import SimpleNamespace
 
-from warehouse import assistant_data as data, codex_link, deals, estimate, lookup, settings, studio, transaction
+from warehouse import assistant_data as data, codex_link, deals, estimate, lookup, replenishment, settings, studio, transaction
 from warehouse.app_version import VERSION
 from warehouse.inventory import OpError
 
@@ -42,8 +42,10 @@ TOOLS = [
     tool("check_requirements","临时核对自定义器件需求，所有行共享库存，未写入项目。每行 qty 为所需件数。",{
         "items":{"type":"array","minItems":1,"maxItems":40,"items":obj(NEED,["name","qty"])}},["items"]),
     tool("purchase_needs","分开读取采购清单、项目缺料、补货建议。qty 为当前缺口或采购行量，listedQty 为已关联采购量，"
-         "unlistedQty 为尚未列入清单的缺口。各批次独立试算，不直接求和。",
-         dict(source={"type":"string","enum":["all","cart","bom","low"]},**PAGE)),
+         "unlistedQty 为尚未列入清单的缺口。补货已扣预留，review 须单独核对。各批次独立试算，不直接求和。"
+         "lowScope 只筛补货，默认电子元件和常备料，frequent 近 90 天至少两笔有效出库的电子料，chips 芯片，all 含机械件和模块。",
+         dict(source={"type":"string","enum":["all","cart","bom","low"]},
+              lowScope={"type":"string","enum":list(replenishment.SCOPES)},**PAGE)),
     tool("coupon_opportunities","读取本机已更新的立创品牌券，区分已领、公开、特殊资格、到期及品牌匹配。未核实不得抵扣。",
          dict(brand=TEXT,scope={"type":"string","enum":["relevant","held","bargains","all"]},**PAGE)),
     tool("find_components","在本机 PartsStudio 查合适的立创料号、参数、历史库存、起购量和候选风险。",NEED,["name"]),
@@ -174,7 +176,7 @@ def invoke(app,name,args):
             return dict(**plan,**page([r for r in rows if not args.get("missingOnly") or r["missing"]],args))
         if name=="check_requirements":
             return data.plan_result(root,dict(items=[{"item":r} for r in args["items"]]),locations=locations)
-        needs=data.demands(root)
+        needs=data.demands(root, low_scope=args.get("lowScope","default"))
         items=needs.pop("items")
         if name=="purchase_needs":
             return dict(**needs,**page([x for x in items if args.get("source","all") in ("all",x["source"])],args))

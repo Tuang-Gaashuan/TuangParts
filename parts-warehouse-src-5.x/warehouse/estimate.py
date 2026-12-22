@@ -20,15 +20,19 @@ def amount(part, quantity):
 
 
 def line(part, qty):
+    if part.get("bomProblem"):
+        raise ValueError(part["bomProblem"])
     source = part.get("dataSource") or {}
     minimum, multiple, n = studio.purchase_quantities(part, qty)
-    if part.get("stock") is None or int(part["stock"]) < n:
+    if not re.fullmatch(r"[0-9]+", str(part.get("stock"))) or int(part["stock"]) < n:
         raise ValueError("商城历史库存不足或未知")
     unit, gross = amount(part, n)
+    if part.get("bomCents"):
+        gross = part["bomCents"]
     return dict(code=part["code"], model=part.get("model",""), brand=part["brand"],
                 category=part.get("category",""), package=part.get("package",""),
                 requested=qty, actual=n, minimum=minimum, multiple=multiple, extra=n-qty,
-                unitCny=unit, amountCents=gross, quotedAt=source.get("fetchedAt") or "")
+                unitCny=unit, amountCents=gross, bomEstimate=bool(part.get("bomCents")), quotedAt=source.get("fetchedAt") or "")
 
 
 
@@ -72,7 +76,7 @@ def _best(rows, coupons, stale=False):
             continue
         subtotal=sum(x["amountCents"] for x in relevant)
         margin=subtotal-c["threshold"]
-        candidates.append(dict(key=c["key"],brand=c["brand"],brandId=c["brandId"],
+        candidates.append(dict(key=c["key"],couponId=deals.coupon_id(c["id"]),brand=c["brand"],brandId=c["brandId"],
             name=c["name"],mark=c["mark"],end=c["end"],subtotalCents=subtotal,
             marginCents=margin,gapCents=max(0,-margin),thresholdCents=c["threshold"],
             faceCents=c["amount"],savingCents=min(c["amount"],subtotal) if margin>=0 else 0,
@@ -83,7 +87,7 @@ def _best(rows, coupons, stale=False):
         for x in sorted(candidates,key=lambda d:(-d["savingCents"],d["end"],d["key"])):
             if x["mark"]!="held" or not x["savingCents"]:
                 continue
-            if any(x["brandId"] == y["brandId"] for y in used):
+            if any(x["brandId"] == y["brandId"] or x["couponId"] == y["couponId"] for y in used):
                 continue
             used.append(x)
             if len(used)==5:
@@ -140,6 +144,51 @@ def _adjust(rows, changes):
     return revised
 
 
+def _next_tier(part, actual, *, include_topup=False):
+    """优先整行更便宜的档位；核价时也可选临近的凑券档，不能沿用当前单价。"""
+    try:
+        _, before = amount(part, actual)
+        limit = min(actual * 2, actual + 10_000, int(part["stock"]), 10_000_000)
+        choices = []
+        for tier in part["tiers"]:
+            ladder = int(tier["ladder"])
+            if not actual < ladder <= limit or tier.get("priceAfterDiscount") is None:
+                continue
+            _, _, qty = studio.purchase_quantities(part, ladder)
+            if qty <= limit:
+                _, cents = amount(part, qty)
+                if cents < before or include_topup:
+                    choices.append((cents, qty))
+        return min(choices)[1] if choices else None
+    except (ValueError, TypeError, InvalidOperation, OverflowError, KeyError):
+        return None
+
+
+def _tier_options(rows, parts, held, current):
+    """阶梯降价会改变券门槛，按整批重新选券；已填行不套用历史价。"""
+    options = []
+    for row in rows:
+        if row.get("entered"):
+            continue
+        code = row["code"]
+        part = parts[code]
+        qty = _next_tier(part, row["actual"])
+        if not qty:
+            continue
+        delta = amount(part, qty)[1] - row["amountCents"]
+        after = _best(_adjust(rows, [(code, qty, delta)]), held)
+        saving = current["payCents"] - after["payCents"]
+        if delta >= 0 or saving <= 0:
+            continue
+        change = _change(current, after, True)
+        options.append(dict(kind="tier", key="tier-" + code, coupon="", code=code,
+            extraQty=qty-row["actual"], actual=qty, addCents=delta, reduceCents=saving,
+            payCents=after["payCents"], marginCents=None, extrapolated=False, priceRisk=None,
+            normalChangeCents=-saving, lost=change["lost"], shippingAtRisk=change["shippingAtRisk"],
+            reachesShippingAmount=change["reachesShippingAmount"]))
+    return options
+
+
 def _combined_plan(rows, held, current, candidates):
     """每次按新实付重新选券。不同品牌才能组合，不能直接相加独立方案的节省额。"""
     active = rows
@@ -175,10 +224,33 @@ def _combined_plan(rows, held, current, candidates):
                 reachesShippingAmount=price["payCents"] >= 990)
 
 
-def _topups(rows, parts, coupons, current, *, drop=0, normal=None, regular=None, combine=False):
+def _topup_risk(rows, parts, held, option, scenarios):
+    """加与不加使用同一降幅。若目标券失效，按整批重新选券，包括可能接替的小额券。"""
+    code, qty = option["code"], option["actual"]
+    unit, _ = amount(parts[code], qty)
+    revised = [dict(r, actual=qty, unitCny=unit) if r["code"] == code else r for r in rows]
+    coupon = next(c for c in held if c["key"] == option["key"])
+    relevant = [r for r in revised if _applies(coupon, r)]
+    for baseline in scenarios:
+        pct = baseline["dropPercent"]
+        if pct not in (1, 3, 5, 10):
+            continue
+        gap = coupon["threshold"] - sum(_projection(r, pct)["amountCents"] for r in relevant)
+        if gap > 0:
+            updated = [_projection(r, pct) for r in revised]
+            if any(r["amountCents"] <= 0 for r in updated):
+                return None
+            after = _best(updated, held)
+            return dict(dropPercent=pct, gapCents=gap, payChangeCents=after["payCents"]-baseline["payCents"])
+    return None
+
+
+def _topups(rows, parts, coupons, current, *, drop=0, normal=None, regular=None, combine=False,
+            simulate=0, scenarios=()):
     """提供可独立选用的补量建议。只有整批已核价时才额外尝试多行重新配单。"""
     held = [c for c in coupons if c["mark"] == "held" and c["eligible"]]
-    options, candidates = [], {}
+    options = [] if drop else _tier_options(rows, parts, held, current)
+    candidates = {}
     original = {row["code"]: row for row in rows}
     for c in held:
         relevant = [row for row in rows if _applies(c, row)]
@@ -205,20 +277,60 @@ def _topups(rows, parts, coupons, current, *, drop=0, normal=None, regular=None,
                 plain_delta = delta if row["entered"] else amount(parts[code], qty)[1] - base["amountCents"]
                 baseline = _best(_adjust(normal, [(code, qty, plain_delta)]), held)
                 normal_change = baseline["payCents"] - regular["payCents"]
-            options.append(dict(code=code, extraQty=extra, actual=qty, addCents=delta,
+            simulated_gap = None
+            if simulate and any(not x.get("entered") for x in relevant):
+                updated = _adjust(relevant, changes)
+                for i, x in enumerate(updated):
+                    if x["code"] == code and not x.get("entered"):
+                        updated[i] = dict(x, unitCny=amount(parts[code], qty)[0])
+                simulated_gap = max(0, c["threshold"] - sum(
+                    _projection(x, simulate)["amountCents"] for x in updated))
+            options.append(dict(kind="coupon", code=code, extraQty=extra, actual=qty, addCents=delta,
                 reduceCents=saving, payCents=after["payCents"], coupon=c["name"], key=c["key"],
+                simulatedGapCents=simulated_gap, priceRisk=None, lost=_change(current, after, True)["lost"],
                 marginCents=applied["marginCents"], extrapolated=bool(row.get("entered")),
                 normalChangeCents=normal_change, reachesShippingAmount=after["payCents"] >= 990,
                 shippingAtRisk=after["payCents"] < 990 <= current["payCents"]))
         if combine and ranked:
             candidates[c["key"]] = min(ranked)[-1]
-    ordered = sorted(options, key=lambda x: (x["shippingAtRisk"], -x["reduceCents"], x["extraQty"]))
+    # 优先保留运费门槛和指定降幅下仍可用的券，再按净节省及增购件数比较。
+    ordered = sorted(options, key=lambda x: (x["shippingAtRisk"], bool(x.get("simulatedGapCents")),
+                                             -x["reduceCents"], x["extraQty"]))
+    visible = ordered[:8]
+    if scenarios and not any(r.get("entered") for r in rows):
+        for option in visible:
+            if option["kind"] == "coupon":
+                option["priceRisk"] = _topup_risk(rows, parts, held, option, scenarios)
     plan = _combined_plan(rows, held, current, candidates) if candidates else None
-    return ordered[:8], plan
+    return visible, plan
 
 
 def _summary(price):
     return {k:price[k] for k in ("subtotalCents","discountCents","payCents","applied")}
+
+
+def _explain_coupons(price, stale, complete):
+    """比较单张公开券相对当前组合的增量，不把多个互斥机会相加。"""
+    applied = price["applied"]  # _best 已按抵扣金额降序，最多五张、每个品牌一张。
+    brands = {x["brandId"]: x for x in applied}
+    for option in price["opportunities"]:
+        same = brands.get(option["brandId"])
+        displaced = same or (applied[-1] if len(applied) == 5 else None)
+        delta = option["savingCents"] - (displaced["savingCents"] if displaced else 0)
+        if stale:
+            status = "stale"
+        elif same and same["key"] == option["key"]:
+            status = "applied"
+        elif option["gapCents"]:
+            status = "short"
+        elif not complete:
+            status = "partial"
+        elif option["mark"] == "public" and delta > 0:
+            status = "available"
+        else:
+            status = "sameBrand" if same else "orderLimit"
+        option.update(status=status, extraSavingCents=delta if status == "available" else 0,
+                      replacesKey=displaced["key"] if displaced and status == "available" else None)
 
 
 def _risk(rows, parts, coupons, stale, complete, observed, drop):
@@ -232,7 +344,9 @@ def _risk(rows, parts, coupons, stale, complete, observed, drop):
         row["couponBrandId"], row["brandWarning"] = _coupon_brand(parts[row["code"]], brands)
         if row["brandWarning"]:
             row["review"].append(row["brandWarning"])
-    scope=[c for c in coupons if c["eligible"] and any(_applies(c,x) for x in rows)]
+    scope=[c for c in deals.unique_coupons(coupons)
+           if c["eligible"] and not c.get("blocked") and c["mark"] in ("held", "public")
+           and any(_applies(c,x) for x in rows)]
     historic=_best(rows,scope,stale)
     revised=[]
     for row in rows:
@@ -240,6 +354,7 @@ def _risk(rows, parts, coupons, stale, complete, observed, drop):
         revised.append(dict(row,historicalCents=row["amountCents"],entered=bool(v),
             excluded=bool(v and v.get("excluded")),amountCents=v["amountCents"] if v else row["amountCents"]))
     current=_best(revised,scope,stale)
+    _explain_coupons(current,stale,complete)
     current.update(_change(historic,current,complete))
     scenarios=[]
     protection=[]
@@ -259,7 +374,8 @@ def _risk(rows, parts, coupons, stale, complete, observed, drop):
                     protection, _ = _topups(simulated,parts,scope,price,drop=pct,normal=revised,regular=current)
     topups, plan = [], None
     if complete and not stale:
-        topups, plan = _topups(revised, parts, scope, current, combine=len(by_code)==len(rows))
+        topups, plan = _topups(revised, parts, scope, current, combine=len(by_code)==len(rows),
+                               simulate=drop, scenarios=scenarios)
     current.update(lines=revised,complete=complete,shippingThresholdCents=990,shippingCents=None,
         staleCoupons=stale,livePrices=False,enteredCount=len(by_code),historical=_summary(historic),
         priceSource="entered" if by_code and len(by_code)==len(rows) else "mixed" if by_code else "history",
@@ -284,7 +400,7 @@ def estimate(items, parts, coupons, stale=False, *, observed=None, drop=5):
             problems.append(dict(line=i, code=code[:18], error=str(e)))
     for code,qty in sums.items():
         p = parts.get(code)
-        if not p:
+        if not p or p.get("error"):
             problems.append(dict(code=code, error="未在已挂载商品库匹配"))
             continue
         try:
@@ -308,4 +424,109 @@ def from_studio(base,items,coupons,stale=False,**pricing):
     codes=list(dict.fromkeys(x.get("code","").strip().upper() for x in items if re.fullmatch(
         r"C\d{3,12}",str(x.get("code","")).strip().upper())))
     parts=studio._details(base,codes) if codes else {}
-    return estimate(items,parts,coupons,stale,**pricing)
+    return estimate(items,bom_prices(base, items, parts),coupons,stale,**pricing)
+
+def bom_prices(base, items, parts):
+    # 12 月 22 日构建的详情接口对品牌库仍返回原价。BOM 接口提供逐行折后小计。
+    if not parts or studio.release_info(base)["date"] < "2026-12-22":
+        return parts
+    quantities = {}
+    for item in items:
+        code = str(item.get("code") or "").strip().upper()
+        if code not in parts or (parts[code].get("dataSource") or {}).get("kind") != "brand":
+            continue
+        try:
+            quantities[code] = quantities.get(code, 0) + units(item.get("qty"))
+        except ValueError:
+            continue  # estimate 仍会逐行报告非法数量。
+    requested = []
+    for code, qty in quantities.items():
+        try:
+            studio.purchase_quantities(parts[code], qty)
+        except ValueError:
+            continue
+        requested.append(dict(code=code, quantity=qty))
+    if not requested:
+        return parts
+    quoted = _bom_rows(base, requested)
+    result = dict(parts)
+    extra = []
+    for request in requested:
+        code, qty = request["code"], request["quantity"]
+        p, row = parts[code], quoted.get(code, {})
+        _, _, actual = studio.purchase_quantities(p, qty)
+        try:
+            unit = _bom_unit(p, row, qty, actual)
+            # 当前档只用 BOM 返回的折后价。原始阶梯用于筛查值得复核的下一档。
+            levels = [int(t["ladder"]) for t in p["tiers"]]
+            active = max(n for n in levels if 0 < n <= actual)
+            tiers = [dict(ladder=n, priceAfterDiscount=str(unit) if n == active else None) for n in levels]
+            result[code] = dict(p, tiers=tiers, bomCents=row["amountCents"], stock=_available_stock(p, row),
+                                brandId=row.get("brandId") or p.get("brandId"))
+            candidate = _next_tier(dict(p, stock=result[code]["stock"]), actual, include_topup=True)
+            if candidate:
+                extra.append(dict(code=code, quantity=candidate))
+        except (InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+            result[code] = dict(p, bomProblem="BOM 报价、参数或实购量待核对，本行未计入")
+    if extra:
+        # 只额外请求一次本地离线报价，返回缺失或条件改变时保留原单，放弃不确定建议。
+        try:
+            alternatives = _bom_rows(base, extra)
+        except (ValueError, OSError, TypeError, AttributeError, KeyError):
+            return result
+        for request in extra:
+            code, qty = request["code"], request["quantity"]
+            p, row = result[code], alternatives.get(code, {})
+            try:
+                unit = _bom_unit(p, row, qty, qty)
+                p["stock"] = _available_stock(p, row)
+                active = max(t["ladder"] for t in p["tiers"] if t["ladder"] <= qty)
+                for t in p["tiers"]:
+                    if t["ladder"] == active:
+                        t["priceAfterDiscount"] = str(unit)
+            except (InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+                continue
+    return result
+
+
+def _bom_rows(base, requested):
+    response = studio.call(base, "analyze_bom_quotes", files=[dict(name="TuangParts", items=requested)],
+                           options=dict(couponIds=[], maxExtraCents=0), detail="full",
+                           includeHtml=False, includeWorkbooks=False)
+    report = response.get("report") or {}
+    batches = report.get("batches") or []
+    if report.get("currency") != "CNY" or len(batches) != 1 or batches[0].get("mode") != "estimate":
+        raise ValueError("工作台未返回单批人民币 BOM 估价，请核对工作台版本")
+    quoted = {}
+    codes = {x["code"] for x in requested}
+    for row in batches[0].get("rows", []):
+        code = row.get("code")
+        if code in quoted or code not in codes:
+            raise ValueError("工作台返回了重复或不在清单中的编码，请重新核价")
+        quoted[code] = row
+    return quoted
+
+
+def _bom_unit(part, row, qty, actual):
+    cents = row.get("amountCents")
+    if (type(row.get("requested")) is not int or row["requested"] != qty
+            or type(row.get("quantity")) is not int or row["quantity"] != actual or row.get("issues")
+            or row.get("priceBasis") != "estimate" or row.get("model") != part.get("model")
+            or row.get("package") != part.get("package") or type(cents) is not int or cents <= 0
+            or (part.get("brandId") and _brand_id(row.get("brandId")) != _brand_id(part["brandId"]))
+            or (row.get("brand") and not deals.same_brand(row["brand"], part.get("brand")))):
+        raise ValueError
+    for field in ("stock", "availableStock"):
+        if field in row and (type(row[field]) is not int or row[field] < actual):
+            raise ValueError
+    unit = Decimal(str(row["unit"]))
+    if not unit.is_finite() or unit <= 0 or _rounded(unit, actual) != cents:
+        raise ValueError
+    return unit
+
+
+def _available_stock(part, row):
+    stock = part.get("stock")
+    if not re.fullmatch("[0-9]+", str(stock)):
+        return None
+    return min(int(stock), row.get("stock", int(stock)), row.get("availableStock", int(stock)))

@@ -5,6 +5,7 @@ import {state,toast,changed,go,ask,findFriend} from "../state.js";
 import {appendCart,newId,openBom,clone,quantity,partText,localTime,loadSocial,number} from "../flows.js";
 import ParseInput from "../components/ParseInput.vue";
 import Modal from "../components/Modal.vue";
+import SubstituteReview from "../components/SubstituteReview.vue";
 import {useCoverage} from "../components/stock.js";
 import "../styles/project-polish.css";
 const borrowReport=ref(null),revision=ref("");
@@ -25,6 +26,12 @@ const share=n=>total.value?100*n/total.value+"%":"0%";
 const invalidIndex=computed(()=>rows.value.findIndex(r=>!quantity(r.item.qty)||!String(r.item.name||"").trim()));
 const valid=computed(()=>!conflicts.value.length&&rows.value.length&&quantity(copies.value)&&rows.value.every(r=>quantity(r.item.qty)&&String(r.item.name||"").trim()));
 const shortage=computed(()=>plan.value?.results.filter(r=>r.missing)||[]);
+const substitute=ref(null), onlyCandidates=ref(false);
+const canCompare=(r,i)=>r?.selected?.supplements?.length||(!r?.selected?.none&&!r?.selected?.approved&&
+  !result(i)?.review&&result(i)?.alternatives?.length);
+const substituteRows=computed(()=>(plan.value?.results||[]).flatMap((r,i)=>r.alternatives.length&&canCompare(rows.value[i],i)?[i]:[]));
+const reviewable=computed(()=>(plan.value?.results||[]).filter((r,i)=>canCompare(rows.value[i],i)).length);
+watch(plan,()=>{if(substitute.value){substitute.value=null;toast("核料结果已更新，请重新核对替代料")}});
 const {results:coverage,choose:useFriend}=useCoverage(computed(()=>
   (plan.value?.results||[]).flatMap((r,index)=>r.missing?[{index,item:r.item,qty:r.missing}]:[])));
 const locked=computed(()=>held.value||!!remaining.value||!!conflicts.value.length);
@@ -32,7 +39,7 @@ const issueReason=computed(()=>{
  if(!valid.value)return "请先修正标记的需求";
  if(!plan.value||calculating.value)return "请先完成核料";
  if(pid.value&&dirty.value)return "请先更新项目，再预留或出库";
- if(!localCount.value&&!friendCount.value)return "暂无可领物料，可更换库位、找好友或加入采购";
+ if(!localCount.value&&!friendCount.value)return substituteRows.value.length?"确认可用的替代料后再领用，未确认的数量仍计入缺口":"暂无可领物料，可更换库位、找好友或加入采购";
  return "";
 });
 const reserveReason=computed(()=>!pid.value?"保存项目后可预留库存":dirty.value?"请先更新项目":
@@ -61,6 +68,7 @@ async function calculate(){
     if(n!==seq)return;
     plan.value=res;
     if(!res.shortage)onlyMissing.value=false;
+    if(!reviewable.value)onlyCandidates.value=false;
   }catch(e){
     if(n===seq){plan.value=null;onlyMissing.value=false;planError.value=e.message}
   }finally{if(n===seq)calculating.value=false}
@@ -69,14 +77,30 @@ function invalidate(mark=true){
  borrowReport.value=null;seq++;plan.value=null;calculating.value=false;
  planError.value="";saveError.value="";
  if(mark)dirty.value=true;
- onlyMissing.value=false;
+ onlyMissing.value=false;onlyCandidates.value=false;
+}
+function reviewRow(i){
+ const trigger=sheet.value?.querySelector('[data-row="'+i+'"] .sub-trigger');
+ trigger?.scrollIntoView({block:"nearest"});
+ trigger?.focus({preventScroll:true});
+ substitute.value={i};
 }
 function reset(b={}){
+ substitute.value=null;
  draftId.value=newId();conflicts.value=b.excelConflicts||[];
  invalidate();rows.value=clone(b.items||[]);pid.value=b.id||"";revision.value=b.revision||"";name.value=b.name||"";source.value=b.source||"手工录入";
  held.value=!!b.held;copies.value=b.copies||1;remaining.value=b.remaining||"";showInput.value=!rows.value.length;
  note.value="";dirty.value=false;editing.value=null;
- if(rows.value.length)calculate();
+ if(rows.value.length)calculate().then(async()=>{
+   const inspect=b.inspect;
+   if(!inspect||!plan.value)return;
+   const i=plan.value.rootIndices.indexOf(inspect.index);
+   const row=result(i);
+   if(plan.value.batchId!==inspect.batchId||row?.item.name!==inspect.name||row?.supplierCode!==inspect.code||
+     !substituteRows.value.includes(i))return toast("批次或候选库存已变化，请查看最新的核料结果");
+   await nextTick();
+   reviewRow(i);
+ });
  else nextTick(()=>projectName.value?.focus());
 }
 async function fresh(){
@@ -93,10 +117,20 @@ onActivated(()=>{if(valid.value&&!calculating.value&&!busy.value&&!state.bom)cal
 async function parsed(res,kind){
  if(locked.value)return;
  const add=(res.items||[]).map(item=>({item:{...item,qty:item.inferred_qty?"":item.qty},selected:{}}));
- if(rows.value.length&&!await ask("把解析出的 "+add.length+" 行追加到当前项目？"))return;
+ if(rows.value.length){
+   const refs=rows=>rows.flatMap(r=>String(r.item.refs||"").toUpperCase().split(/[,，、;；\s]+/).filter(Boolean));
+   const existing=new Set(refs(rows.value));
+   const overlap=refs(add).filter(pos=>existing.has(pos));
+   const warning=overlap.length?"\n有 "+overlap.length+" 个位号已存在（"+overlap.slice(0,4).join("、")+" 等），追加后将重复计量。增加板数可改「计划套数」。":"";
+   if(!await ask("把解析出的 "+add.length+" 行追加到当前项目？"+warning))return;
+ }
  invalidate();rows.value.push(...add);showInput.value=false;
  source.value=kind==="excel"?"表格 / 文件":"文本";
- note.value="已加入 "+add.length+" 行"+(res.dropped_nc?"，已略过 "+res.dropped_nc+" 行不贴件":"");
+ note.value=[res.bomSheet&&"工作表「"+res.bomSheet+"」","已加入 "+add.length+" 行",
+   res.fromQuote&&"已采用原板型号和位号，未带入采购替代件和凑单量",
+   res.mergedBoardRows&&"已合并 "+res.mergedBoardRows+" 行跨板采购，同一位号只计一次",
+   res.countedRefs&&"按位号计入 "+res.countedRefs+" 件",
+   res.dropped_nc&&"已略过 "+res.dropped_nc+" 行不装配项"].filter(Boolean).join(" · ");
  await calculate();
 }
 function edit(i=-1){
@@ -109,7 +143,8 @@ function saveEdit(){
  item.code=item.code?.toUpperCase()||"";
  if(i>=0){
    const original=rows.value[i].item;
-   if(item.name!==original.name){delete item.sub;delete item.cat_key}
+   if(item.package!==original.package||item.name!==original.name)delete item.packageInferred;
+   if(item.name!==original.name){delete item.sub;delete item.subcat;delete item.cat_key;delete item.suggestions}
    if(original.code&&original.code!==item.code)item.spec=String(item.spec||"").replace(original.code,"").trim();
    rows.value[i]={item,selected:{}};
  }else rows.value.push({item,selected:{}});
@@ -120,10 +155,19 @@ const result=i=>plan.value?.results[i];
 const choice=i=>{
  const s=rows.value[i].selected;
  if(s?.none)return "none";
+ if(s?.supplements?.length)return "supplements";
  if(!s?.subcat)return "auto";
  const idx=result(i)?.candidates.findIndex(c=>c.subcat===s.subcat&&(s.key?JSON.stringify(c.key)===JSON.stringify(s.key):["name","brand","package","spec"].every(k=>c[k]===(s.snapshot?.[k]||""))));
  return idx>=0&&!result(i)?.review?String(idx):"review";
 };
+function confirmSubstitutes(candidates){
+ const {i}=substitute.value;
+ substitute.value=null;
+ const selected={...rows.value[i].selected};
+ if(candidates.length)selected.supplements=candidates.map(c=>({subcat:c.subcat,key:c.key,approved:true}));
+ else delete selected.supplements;
+ updateChoice(i,selected);
+}
 async function choose(i,e){
  const next=e.target.value;e.target.value=choice(i);
  let sel={};
@@ -131,12 +175,20 @@ async function choose(i,e){
  else if(next!=="auto"){
    const c=result(i).candidates[Number(next)];
    if(c.match_type==="blocked")return;
-   if(c.match_type==="similar"&&!await ask("此候选需要人工核对。\n"+c.name+" · "+partText(c)+"\n"+c.pkg_note+"\n确认允许本行使用这项替代料？",{okText:"确认替代"}))return;
+   if(c.basis&&canCompare(rows.value[i],i)&&[...result(i).alternatives,...result(i).confirmed].some(x=>
+     x.subcat===c.subcat&&JSON.stringify(x.key)===JSON.stringify(c.key))){
+     substitute.value={i,initial:c};return;
+   }
+   if(c.match_type==="similar"&&!await ask("请核对这项库存，确认后本行仅从此库位分配。\n"+c.name+" · "+partText(c)+"\n"+c.pkg_note+"\n确认允许本行使用这项替代料？",{okText:"确认替代"}))return;
    sel={subcat:c.subcat,key:c.key,approved:c.match_type==="similar",snapshot:{name:c.name,brand:c.brand,package:c.package,spec:c.spec,location:c.location,qty:c.qty}};
  }
- const filtered=onlyMissing.value;
+ await updateChoice(i,sel);
+}
+async function updateChoice(i,sel){
+ const filtered=onlyMissing.value,reviewing=onlyCandidates.value;
  rows.value[i].selected=sel;invalidate();await calculate();
  if(filtered&&plan.value?.shortage)onlyMissing.value=true;
+ if(reviewing&&reviewable.value)onlyCandidates.value=true;
  await nextTick();
  const selected=sheet.value?.querySelector('[data-row="'+i+'"] select');
  (selected||sheet.value?.querySelector(".bom-table select")||sheet.value?.querySelector(".project-actions button"))?.focus({preventScroll:true});
@@ -226,7 +278,7 @@ const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"]
       <button v-if="!locked" class="btn btn-blue" :disabled="busy||!valid" @click="save">{{pid?"更新项目":"保存项目"}}</button>
     </div>
     <p v-if="saveError" class="warn" role="alert">{{saveError}} <button class="link" @click="go('boms')">核对已保存项目</button></p>
-    <ParseInput v-if="showInput&&!locked" placeholder="每行一种物料，例如 10k 0603 2个。也可以导入含型号和数量列的 BOM 表格。" @parsed="parsed"/>
+    <ParseInput v-if="showInput&&!locked" bom placeholder="例如 10k 0603 2个。导入 BOM 时，可按单板用量或位号计数，自动跳过不装配项。" @parsed="parsed"/>
     <p v-if="note" class="hint">{{note}}</p>
     <div v-if="plan" class="plan-progress" role="status">
       <div class="plan-totals">
@@ -234,6 +286,7 @@ const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"]
         <span class="plan-local">本机可配 {{number(localCount)}} 件</span>
         <span v-if="friendCount" class="plan-friend">好友实领 {{number(friendCount)}} 件</span>
         <span :class="plan.shortage?'warn':'good'">{{plan.shortage?'缺 '+plan.missing_rows+' 行 · '+plan.shortage+' 件':'全部齐料'}}</span>
+        <button v-if="substituteRows.length" class="link" :disabled="busy||calculating" @click="reviewRow(substituteRows[0])">{{substituteRows.length}} 行可核对替代料 →</button>
         <small v-if="pid&&!held&&plan.savedCopies!==plan.copies">按 {{plan.copies}} 套试算，项目保存值为 {{plan.savedCopies}} 套</small>
         <span class="spacer"></span>
         <small v-if="plan.batchId" class="batch-ref" :title="plan.batchId">批次 {{plan.batchId.slice(-6)}}</small>
@@ -258,7 +311,8 @@ const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"]
   <template v-else-if="rows.length">
     <div class="actions project-actions" :aria-busy="calculating||busy">
       <template v-if="plan"><b>{{remaining?'本批 '+rows.length+' 行':'可做 '+plan.kits+' / '+plan.copies+' 套'}}</b>
-        <label v-if="plan.shortage" class="inline"><input type="checkbox" v-model="onlyMissing">只看缺料</label>
+        <label v-if="plan.shortage" class="inline"><input type="checkbox" v-model="onlyMissing" @change="onlyCandidates=false">只看缺料</label>
+        <label v-if="reviewable" class="inline"><input type="checkbox" v-model="onlyCandidates" @change="onlyMissing=false">只看替代料</label>
       </template>
       <span v-else-if="!valid" class="warn">请核对{{!quantity(copies)?"计划套数":"第 "+(invalidIndex+1)+" 行的型号和用量"}} <button class="link" @click="focusInvalid">定位</button></span>
       <span v-if="calculating" role="status" class="hint">核料中…</span>
@@ -275,23 +329,30 @@ const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"]
     <div class="table-wrap">
       <table class="bom-table"><thead><tr><th>需求 / 型号</th><th>封装</th><th>{{remaining?"未领":"单板"}}</th><th>合计</th><th>分配方式与库位</th><th>本机已配</th><th>缺口</th><th>操作</th></tr></thead>
       <tbody><template v-for="(r,i) in rows" :key="i">
-        <tr v-if="!onlyMissing||result(i)?.missing" :data-row="i" :class="{'row-dup':!quantity(r.item.qty)||!r.item.name,'project-short':result(i)?.missing}">
-          <td data-caption="需求" class="wrap"><b>{{r.item.name||"缺型号"}}</b><small>{{[r.item.brand,r.item.spec,r.item.refs].filter(Boolean).join(" · ")}}</small></td>
-          <td data-caption="封装">{{r.item.package||"—"}}</td>
+        <tr v-if="onlyCandidates?canCompare(r,i):!onlyMissing||result(i)?.missing" :data-row="i" :class="{'row-dup':!quantity(r.item.qty)||!r.item.name,'project-short':result(i)?.missing}">
+          <td data-caption="需求" class="wrap"><b>{{r.item.name||"缺型号"}}</b><small>{{[r.item.brand,r.item.code&&!r.item.spec?.includes(r.item.code)?r.item.code:"",r.item.spec,r.item.refs].filter(Boolean).join(" · ")}}</small></td>
+          <td data-caption="封装" :title="r.item.note||undefined">{{r.item.package||"—"}}<small v-if="r.item.packageInferred">由型号推断</small></td>
           <td :data-caption="remaining?'未领':'单板'"><input v-model="r.item.qty" aria-label="单板用量" class="short" type="number" min="1" :disabled="locked||busy" :aria-invalid="!quantity(r.item.qty)" @input="invalidate()" @change="calculate" @keydown.enter.prevent="$event.target.blur()"></td>
           <td data-caption="合计" class="numeric">{{result(i)?.need??"—"}}</td>
           <td data-caption="分配">
             <template v-if="result(i)">
               <select :value="choice(i)" aria-label="选择库存" :disabled="held||busy||calculating" @change="choose(i,$event)">
                 <option value="auto">自动分配 · 同规格跨库位</option><option value="none">此行暂不领用</option>
+                <option v-if="choice(i)==='supplements'" value="supplements" disabled>原料优先 · 已确认替代</option>
                 <option v-if="choice(i)==='review'" value="review" disabled>原绑定已变化，请重新选择</option>
                 <option v-for="(c,j) in result(i).candidates" :key="j" :value="String(j)" :disabled="c.match_type==='blocked'">{{c.match_type==='blocked'?'禁用':c.match_type==='similar'?'待核对':'匹配'}} · {{c.location||c.subcat}} · {{c.name}} {{partText(c)}} · 可用 {{c.qty}} {{c.pkg_note}}</option>
               </select>
               <small v-if="result(i).picks.length" class="good">{{result(i).picks.map(p=>(p.location||p.sub)+' × '+p.qty).join('，')}}</small>
-              <small v-else-if="result(i).review" class="warn">{{result(i).reviewReason||"原绑定需复核"}}</small>
-              <small v-else-if="!result(i).missing&&result(i).friendQty" class="good">好友实领已满足本行</small>
-              <small v-else-if="r.selected?.none">已跳过本机分配</small>
-              <small v-else>{{result(i).candidates[0]?.pkg_note||"暂无可分配库存"}}</small>
+              <small v-if="result(i).review" class="warn">{{result(i).reviewReason||"原绑定需复核"}}</small>
+              <template v-else-if="!result(i).picks.length">
+                <small v-if="!result(i).missing&&result(i).friendQty" class="good">好友实领已满足本行</small>
+                <small v-else-if="r.selected?.none">已跳过本机分配</small>
+                <small v-else-if="!canCompare(r,i)">{{result(i).candidates[0]?.pkg_note||"暂无可分配库存"}}</small>
+              </template>
+              <button v-if="canCompare(r,i)" class="link sub-trigger" :disabled="busy||calculating" @click="substitute={i}">
+                <template v-if="r.selected?.supplements?.length">替代已配 {{number(result(i).substituted)}} 件 · 核对</template>
+                <template v-else>核对替代料 · {{result(i).alternatives.length}} 项</template>
+              </button>
             </template>
             <span v-else>等待核料</span>
           </td>
@@ -308,10 +369,18 @@ const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"]
       </template></tbody></table>
     </div>
   </template>
+  <SubstituteReview v-if="substitute&&result(substitute.i)" :index="substitute.i" :row="result(substitute.i)"
+    :initial="substitute.initial" :held="held" :stale="result(substitute.i).review"
+    @close="substitute=null" @confirm="confirmSubstitutes"/>
   <Modal v-if="editing" @close="editing=null">
     <h3>{{editing.i<0?"添加需求":"编辑需求"}}</h3>
-    <form ref="editForm" class="stack" @submit.prevent="saveEdit">
-      <label v-for="[k,l] in fields" :key="k">{{l}}<input v-model.trim="editing.item[k]" :required="k==='name'||k==='qty'" :type="k==='qty'?'number':'text'" min="1"></label>
+    <form ref="editForm" class="stack bom-entry" @submit.prevent="saveEdit">
+      <div class="bom-fields">
+        <label v-for="[k,l] in fields" :key="k">
+          <span>{{l}}<span v-if="k==='name'||k==='qty'" aria-hidden="true" class="required-mark"> *</span></span>
+          <input v-model.trim="editing.item[k]" :required="k==='name'||k==='qty'" :type="k==='qty'?'number':'text'" min="1">
+        </label>
+      </div>
       <div class="modal-actions"><button type="button" class="btn" @click="editing=null">取消</button><button class="btn btn-blue">确定</button></div>
     </form>
   </Modal>

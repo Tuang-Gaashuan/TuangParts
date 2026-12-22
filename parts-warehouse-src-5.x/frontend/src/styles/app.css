@@ -37,8 +37,5 @@
 .ledger-tools-inline { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--text-2); }
 .browse-page, .ledger-page { min-width: 0; }
 
-.settings-rail button.tab2 { border: 0; font: inherit; text-align: left; cursor: pointer; width: 100%; background: transparent; }
-.settings-rail button.tab2.active { background: var(--surface); }
-
 .parse-input textarea { width: 100%; resize: vertical; font-family: var(--font-mono, monospace); }
 .purchase-results { background: var(--surface-2); }

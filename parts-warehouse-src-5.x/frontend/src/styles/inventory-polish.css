@@ -100,8 +100,8 @@
   .page .restock-page table>tbody>tr{grid-template-columns:minmax(0,1fr) auto;align-items:start}
   .restock-page table td:nth-child(4){display:none}
   .restock-page table td:nth-child(1){grid-row:1/3}
-  .restock-page table td:nth-child(5)::before{content:"在库 / 阈值"}
-  .restock-page table td:nth-child(6)::before{content:"需补";display:inline;margin-right:5px}
+  .restock-page table td:nth-child(5)::before{content:"可用 / 下限"}
+  .restock-page table td:nth-child(6)::before{content:"待列";display:inline;margin-right:5px}
   .restock-page table td:last-child{grid-column:1/-1}
   .restock-page table td:last-child .actions{flex-wrap:wrap;gap:15px;justify-content:flex-end}
   .restock-page table .link{min-height:30px}

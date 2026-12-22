@@ -24,7 +24,9 @@ _SOCIAL_READS = {"/api/social/overview", "/api/social/match", "/api/social/cache
 UNLOCKED_POSTS = ("/api/intake/parse",  "/api/taobao/", "/api/social/paired_sync", "/api/market/cart",
                   "/api/ai/", "/api/settings/ai/", "/api/open",
                   "/api/intake/ocr", "/api/intake/camera", "/api/studio/search", "/api/studio/status",
-                  "/api/studio/stage", "/api/studio/review", "/api/studio/match", "/api/market/read", "/api/market/estimate", "/api/market/desktop", "/api/health")
+                  "/api/studio/discover", "/api/studio/connect", "/api/update/",
+                  "/api/studio/stage", "/api/studio/review", "/api/studio/match", "/api/market/read", "/api/market/estimate",
+                  "/api/market/batch", "/api/market/sheets", "/api/market/desktop", "/api/health")
 
 
 def create_app(app_dir: Path, web_dir: Path) -> Flask:

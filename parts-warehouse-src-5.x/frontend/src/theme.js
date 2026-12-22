@@ -3,8 +3,8 @@
 import { dataUrl } from "./api.js";
 
 export const THEMES = {
-  "light-blue": ["#f6f8fb", "#265dea", "浅色"],
-  "dark":       ["#121619", "#5fd08c", "深色"],
+  "light-blue": ["#f6f7f4", "#087461", "浅色"],
+  "dark":       ["#15171c", "#5fd08c", "深色"],
   "green":      ["#edf2ec", "#0b6b41", "墨绿"],
   "orange":     ["#f6f0e7", "#a8541a", "暖橙"],
   "purple":     ["#f1eff7", "#5b3fc4", "紫色"],
@@ -112,17 +112,32 @@ function hexToRgba(hex, alpha) {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
-function applyAccent(hex) {
+// 亮色主题用深色文字，深色主题用浅色文字。用户选的颜色仍用于按钮和标记。
+function readableColor(hex, bg, toward) {
+  const surface = relLuminance(...hexToRgb(bg));
+  for (let i = 0; i <= 20; i++) {
+    const value = mixHex(hex, toward, i / 20);
+    const lum = relLuminance(...hexToRgb(value));
+    if ((Math.max(lum, surface) + 0.05) / (Math.min(lum, surface) + 0.05) >= 4.5) return value;
+  }
+  return toward;
+}
+
+function applyAccent(hex, dark) {
   const st = document.body.style;
-  const keys = ["--accent", "--accent-2", "--accent-soft", "--accent-line", "--on-accent"];
+  const keys = ["--accent", "--accent-2", "--accent-soft", "--accent-line", "--on-accent", "--ink", "--signal"];
   if (!hex) return keys.forEach((k) => st.removeProperty(k));
   const [r, g, b] = hexToRgb(hex);
   const lum = relLuminance(r, g, b);
   st.setProperty("--accent", hex);
-  st.setProperty("--accent-2", lum > 0.55 ? mixHex(hex, "#000000", 0.14) : mixHex(hex, "#ffffff", 0.18));
+  const lightFill = lum > 0.179;
+  st.setProperty("--accent-2", mixHex(hex, lightFill ? "#ffffff" : "#000000", 0.14));
   st.setProperty("--accent-soft", `rgba(${r},${g},${b},0.12)`);
   st.setProperty("--accent-line", `rgba(${r},${g},${b},0.34)`);
-  st.setProperty("--on-accent", lum > 0.55 ? "#0b0f0d" : "#ffffff");
+  st.setProperty("--on-accent", lightFill ? "#000000" : "#ffffff");
+  const ink = readableColor(hex, dark ? "#303440" : "#e2e9e6", dark ? "#ffffff" : "#000000");
+  st.setProperty("--signal", ink);
+  st.setProperty("--ink", ink);
 }
 
 export const FILL_SIZE = { cover: "cover", contain: "contain", stretch: "100% 100%", repeat: "auto", original: "auto" };
@@ -131,12 +146,13 @@ const bgCache = {};
 let lastLook = null;
 
 // 把一份外观设置（settings 的子集）套到页面上；背景图地址异步取到后会再套一次。
-export function applyLook(s) {
+export function applyLook(s, previewUrl = "") {
   lastLook = s;
   const body = document.body;
   const root = document.documentElement;
   const theme = THEMES[s.theme] ? s.theme : "light-blue";
   body.setAttribute("data-theme", theme);
+  root.style.colorScheme = theme === "dark" ? "dark" : "light";
 
   root.style.setProperty("--app-font-scale", String((s.font_size ?? 100) / 100));
   const face = FONT_STACKS[s.font_family] || FONT_STACKS.system;
@@ -150,26 +166,28 @@ export function applyLook(s) {
   if (heading) body.style.setProperty("--font-display", heading);
   else body.style.removeProperty("--font-display");
   root.style.setProperty("--hair", (Number(s.line_weight) || 1.5) + "px");
+  body.dataset.stroke = String(Number(s.line_weight) || 1.5);
   body.classList.toggle("appearance-dark", theme === "dark");
-  applyAccent(s.accent || "");
+  applyAccent(s.accent || "", theme === "dark");
 
   const layer = document.getElementById("bgLayer");
-  const rel = s.background || "";
+  const rel = previewUrl || s.background || "";
   body.classList.toggle("has-bg", !!rel);
   body.style.removeProperty("--card-bg");
   if (!rel) {
     Object.assign(layer.style, { backgroundImage: "", filter: "", opacity: "" });
     return;
   }
-  if (!(rel in bgCache)) {
+  if (!previewUrl && !(rel in bgCache)) {
     bgCache[rel] = "";
     dataUrl(rel).then((u) => {
       bgCache[rel] = u || "";
       if (u && lastLook?.background === rel) applyLook(lastLook);
     }).catch(() => {});
   }
+  const source = previewUrl || bgCache[rel];
   Object.assign(layer.style, {
-    backgroundImage: bgCache[rel] ? `url('${bgCache[rel]}')` : "",
+    backgroundImage: source ? `url('${source}')` : "",
     filter: `brightness(${s.bg_brightness ?? 100}%)`,
     opacity: String((s.bg_opacity ?? 100) / 100),
     backgroundSize: FILL_SIZE[s.bg_fill] || "cover",

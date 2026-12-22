@@ -115,7 +115,9 @@ def test_feed_refresh_notifications_and_expiration():
         d.save_pref(root,dict(mute=0))
         assert d.notification(root,rows,snap)["count"]==1
         assert d.notification(root,rows,snap) is None
-        d.save_pref(root,dict(mark="held",key=c["key"]))
+        # 快照读取已模拟推进 6 小时，确认时钟不能早于这份快照。
+        with patch.object(d,"now",return_value=t+timedelta(hours=6)):
+            d.save_pref(root,dict(mark="held",key=c["key"]))
         near=d.snapshot(root,at=t+timedelta(hours=26))
         rows=d.context(near,d.prefs(root),[])
         assert rows[0]["expiring"] and d.notification(root,rows,near)["tab"]=="held"
@@ -136,3 +138,63 @@ def test_brand_conditions_change_drops_claim():
         with patch.object(d,"fetch",return_value=[newer]):
             snap=d.snapshot(root,"force")
         assert d.context(snap,d.prefs(root),[])[0]["mark"]=="public"
+
+
+def test_public_coupon_increment_compares_against_selected_not_face_value():
+    active=claim(coupon(amount=5))
+    small=claim(coupon(2,amount=3,brandIds="1"))
+    public=claim(coupon(3,amount=12,brandIds="1"),"public")
+    short=claim(coupon(4,minimum=11,brandIds="1"))
+    rows=[active,small,public,short]
+    q=calc(part(),10,rows)
+    by_key={x["key"]:x for x in q["opportunities"]}
+    assert q["discountCents"]==500 and by_key[active["key"]]["status"]=="applied"
+    assert by_key[small["key"]]["status"]=="sameBrand"
+    assert by_key[short["key"]]["gapCents"]==100 and by_key[short["key"]]["status"]=="short"
+    better=by_key[public["key"]]
+    assert better["status"]=="available" and better["extraSavingCents"]==500
+    assert better["replacesKey"]==active["key"]
+    assert calc(part(),10,[public],stale=True)["opportunities"][0]["extraSavingCents"]==0
+    q=e.estimate([dict(code="C11001",qty=10),dict(code="",qty=1)],{"C11001":part()},[public])
+    assert not q["complete"] and q["opportunities"][0]["extraSavingCents"]==0
+
+
+def test_public_coupon_competes_for_fifth_place():
+    parts=[part(i,"牌号"+str(i)) for i in range(1,7)]
+    rows=[claim(coupon(i,p["brand"],amount=i),"held" if i<=5 else "public") for i,p in enumerate(parts,1)]
+    q=e.estimate([dict(code=p["code"],qty=10) for p in parts],{p["code"]:p for p in parts},rows)
+    option=next(x for x in q["opportunities"] if x["mark"]=="public")
+    assert q["discountCents"]==1500 and option["extraSavingCents"]==500
+    assert option["replacesKey"]==rows[0]["key"]
+    rows[-1]["amount"]=100
+    q=e.estimate([dict(code=p["code"],qty=10) for p in parts],{p["code"]:p for p in parts},rows)
+    option=next(x for x in q["opportunities"] if x["mark"]=="public")
+    assert option["status"]=="orderLimit" and option["extraSavingCents"]==0
+
+
+def test_restricted_coupon_confirmation_and_stale_mark():
+    with TempData() as root:
+        c=coupon(customerType="student_auth")
+        action=dict(key=c["key"],mark="held")
+        t=d.now()
+        for age,confirmed in ((0,False),(24,True),(-1,True)):
+            d._write(root,d.SNAP,dict(time=(t-timedelta(hours=age)).isoformat(),coupons=[c]))
+            try:
+                d.save_pref(root,{**action,"qualified":confirmed})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("未核实资格或快照失效时不应标记已领")
+        d._write(root,d.SNAP,dict(time=t.isoformat(),coupons=[c]))
+        assert d.save_pref(root,{**action,"qualified":True})["marks"][c["key"]]=="held"
+        assert coupon(customerType="unknown",couponName="PLUS")["blocked"]
+        assert coupon(usageRuleJson="自定义使用条件")["blocked"]
+
+
+def test_coupon_matches_do_not_repeat_linked_quantities():
+    base=dict(brand="甲牌",name="10k",label="样例",qty=8)
+    needs=[dict(base,source="cart"),dict(base,source="bom",unlistedQty=0),
+           dict(base,source="low",unlistedQty=3,review=True)]
+    matches=claim(coupon(),"public",needs)["matches"]
+    assert [(m["source"],m["qty"]) for m in matches]==[("cart",8),("low",3)]
+    assert matches[1]["review"]

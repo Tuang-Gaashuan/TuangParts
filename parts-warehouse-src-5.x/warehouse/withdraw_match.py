@@ -181,12 +181,17 @@ _RATINGS = (
     ("精度", re.compile(r"(\d+(?:\.\d+)?)\s*%")),
     ("功率", re.compile(r"(?<![a-z0-9.])(\d+(?:\.\d+)?(?:\s*/\s*\d+)?)\s*W(?![a-z0-9])", re.I)),
 )
+_INDUCTOR_RATINGS = (
+    ("电流", re.compile(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*A(?![a-z0-9])", re.I)),
+    ("直流电阻", re.compile(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*(?:Ω|ohms?|欧姆?)(?![a-z0-9])", re.I)),
+)
+_UNITS = {"耐压":"V", "功率":"W", "精度":"%", "介质":"", "电流":"A", "直流电阻":"Ω"}
 
 
 def _ratings_text(text):
     def convert(m):
         return format(Decimal(m[1]) / 1000, "f") + m[2].upper()
-    return re.sub(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*m([WwVv])(?=(?:DC|AC)?(?![A-Za-z0-9]))",
+    return re.sub(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*m([WwVvAaΩω]|[Oo][Hh][Mm][Ss]?)(?=(?:DC|AC)?(?![A-Za-z0-9]))",
                   convert, _unify_micro(text))
 
 
@@ -201,13 +206,13 @@ def _brands(text):
     return set(filter(None, match.groups())) if match else {key}
 
 
-def _requirements(it, r, *, actual_code=None):
+def _requirements(it, r, *, actual_code=None, evidence=None):
     """抽取双方可比较的参数。不可证实的要求需要人工确认。"""
     want = _ratings_text(f"{it.get('name','')} {it.get('spec','')}")
     have = _ratings_text(f"{r[0]} {r[6]}")
     warnings, blocked = [], []
     cat = category_of(it)
-    for label, pattern in _RATINGS:
+    for label, pattern in _RATINGS + (_INDUCTOR_RATINGS if cat == "inductor" else ()):
         requested = _ratings(pattern, want)
         if not requested:
             continue
@@ -229,11 +234,15 @@ def _requirements(it, r, *, actual_code=None):
                 if label == "耐压" and cat not in ("capacitor", "resistor"):
                     wrong = y != x
                 else:
-                    wrong = y > x if label == "精度" else y < x
+                    wrong = y > x if label in ("精度","直流电阻") else y < x
             except (ValueError, ZeroDivisionError):
                 wrong = True
         if wrong:
             blocked.append(f"{label}不符 {a} / {b}")
+        elif evidence is not None:
+            unit = _UNITS[label]
+            changed = a != b if label == "介质" else x != y
+            evidence.append(f"{label} {a}{unit}" + (f" → {b}{unit}" if changed else ""))
         if label == "耐压" and a_type != b_type:
             if all(a_type + b_type):
                 blocked.append("交流与直流耐压不符")
@@ -244,15 +253,20 @@ def _requirements(it, r, *, actual_code=None):
         description = _CODE.sub("", spec).strip()
         if description and _norm_name(description) not in _norm_name(have) and not blocked:
             warnings.append("请核对器件参数")
+    if evidence is not None and warnings:
+        # 缺字段时保留手动核对入口，不将未知视作已匹配。
+        evidence.clear()
     if it.get("brand") and _brands(it["brand"]).isdisjoint(_brands(r[1])):
-        warnings.append("品牌不符或未知")
+        warnings.append("品牌不同" if r[1] else "库存品牌未知")
     code = item_code(it)
     if actual_code is None:
         actual_code = code_of(have)
     if code and code != actual_code:
-        warnings.append("立创编码不符或未知")
-    elif len(_codes(spec) | ({code} if code else set())) > 1:
+        warnings.append("立创编码不同" if actual_code else "库存立创编码未知")
+    if len(_codes(spec) | ({code} if code else set())) > 1:
         warnings.append("需求包含多个立创编码")
+        if evidence is not None:
+            evidence.clear()
     return blocked, warnings
 
 
@@ -261,8 +275,8 @@ def _model_like(name):
             and re.search(r"\d", name) and not infer_value_cat(name))
 
 
-def _check_candidate(need, row, *, same_code, actual_code, same_name, have_value, need_value):
-    blocks, notes = _requirements(need, row, actual_code=actual_code)
+def _check_candidate(need, row, *, same_code, actual_code, same_name, have_value, need_value, evidence=None):
+    blocks, notes = _requirements(need, row, actual_code=actual_code, evidence=evidence)
     target = str(need.get("name") or "").strip()
     if need_value is not None:
         actual_cat = candidate_category(row[0], row[5], row[6])
@@ -291,6 +305,64 @@ def _check_candidate(need, row, *, same_code, actual_code, same_name, have_value
     elif not pkg and not same_code:
         notes.append("需求未注明封装")
     return blocks, notes
+
+
+_GENERIC_PASSIVES = {"resistor":"贴片电阻", "capacitor":"贴片电容(MLCC)", "inductor":"贴片电感"}
+
+
+def _passive_model(name, spec):
+    """结构化导入会把原厂型号从名称移到规格开头，不能只比较提取出的标称值。"""
+    for text in (name, spec):
+        m = re.match(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{4,}(?![a-zA-Z0-9Ω])", _unify_micro(text).strip())
+        if not m or not _model_like(m[0]) or normalized_package(m[0]) in _SIZES:
+            continue
+        token = _ratings_text(m[0])
+        if not any(regex.fullmatch(token) for _,regex in _RATINGS + _INDUCTOR_RATINGS):
+            return _norm_name(m[0])
+    return ""
+
+
+def _typed_need(it):
+    """手填型号时，只有规格中的单位和型号内的贴片尺寸相互印证才补充类别。"""
+    if category_of(it) or it.get("suggestions"):
+        return it
+    size = normalized_package(it.get("package"))
+    if size in _SIZES and size in _passive_model(it.get("name"), ""):
+        cat = infer_value_cat(it.get("spec"))
+        if cat:
+            return dict(it, cat_key=cat)
+    return it
+
+
+def _local_evidence(it, cat, need_val, model, sub, row, value, same_code, same_name, blocks, notes, evidence):
+    """仅推荐有同类、同封装和标称值或同型号证据的候选，排除模糊名称和参数缺失。"""
+    expected = it.get("sub") or it.get("subcat")
+    if primary_owner(expected) and sub != expected:
+        if "子分类不同" not in blocks:
+            blocks.append("子分类不同")
+        return ""
+    if need_val is not None:
+        actual_model = _passive_model(row[0], row[6]) if model else ""
+        if model and model != actual_model:
+            if same_code and actual_model:
+                blocks.append("同编码但型号不同")
+            else:
+                notes.append("原厂型号不同" if actual_model else "库存原厂型号未知")
+        if not primary_owner(expected) and sub != _GENERIC_PASSIVES[cat]:
+            if not notes and not same_code:
+                notes.append("请核对子分类")
+            return ""
+        if need_val != value:
+            return ""
+        reason = "标称值相同"
+    elif same_name and _model_like(row[0]):
+        reason = "型号相同"
+    else:
+        return ""
+    if (blocks or not notes or not evidence or not pkg_match(it.get("package"), row[2])
+            or len(it.get("suggestions") or []) > 1 or len(_codes(row[6])) > 1):
+        return ""
+    return " · ".join([sub, reason, *evidence])
 
 
 def offer_fit(need, offer):
@@ -323,33 +395,67 @@ def match_items(items, data_dir, skip=""):
         for row in rows:
             code = item_code({"name":row[0], "spec":row[6]})
             value = norm_value(cat, row[0]+" "+row[6])
-            stock_rows.append((sub, row, identity(row), _norm_name(row[0]), code, cat, value))
+            # 采购入库会把无源件名称改为标称值，原厂型号则留在规格首词。
+            # 只比完整首词，保留型号中的分隔符，避免把相似系列或后缀当成同号。
+            spec_model = ""
+            if value is not None and _passive_model("", row[6]):
+                spec_model = _unify_micro(row[6]).split()[0].casefold()
+            stock_rows.append((sub, row, identity(row), _norm_name(row[0]), code, cat, value, spec_model))
     occurrences = Counter((sub, key) for sub, _, key, *_ in stock_rows)
     results = []
-    for it in items:
+    for original in items:
+        it = _typed_need(original)
         cat = category_of(it)
         need_val = norm_value(cat, f"{it.get('name','')} {it.get('spec','')}")
+        model = _passive_model(it.get("name"), it.get("spec")) if need_val is not None else ""
         name, code = _norm_name(it.get("name")), item_code(it)
+        exact_token = _unify_micro(it.get("name")).strip().casefold()
         candidates = []
-        for sub, r, key, actual, actual_code, row_cat, value in stock_rows:
+        for sub, r, key, actual, actual_code, row_cat, value, spec_model in stock_rows:
             same_code = bool(code and code == actual_code)
             same_name = bool(name and name == actual)
-            if not same_code:
+            in_spec = bool(spec_model and spec_model == exact_token and not same_name)
+            if not same_code and not in_spec:
                 if need_val is not None:
                     if row_cat != cat or value != need_val:
                         continue
                 elif not same_name and not _name_similar(name, actual):
                     continue
-            blocked, notes = _check_candidate(it, r, same_code=same_code, actual_code=actual_code,
-                                              same_name=same_name, have_value=value, need_value=need_val)
+            evidence = ["封装相同"]
+            verified = dict(it, cat_key=row_cat) if in_spec and not cat else it
+            requested = norm_value(row_cat, it.get("spec")) if verified is not it else need_val
+            blocked, notes = _check_candidate(verified, r, same_code=same_code, actual_code=actual_code,
+                                              same_name=same_name or in_spec, have_value=value, need_value=requested,
+                                              evidence=evidence)
             if occurrences[(sub,key)] > 1:
                 blocked.append("同库位有重复行，请在库存中先合并")
+            if in_spec:
+                # 型号仅由库存规格提供时必须逐行确认，未填封装不可宣称封装匹配。
+                if cat and cat != row_cat and "元件类型不同" not in blocked:
+                    blocked.append("元件类型不同")
+                expected = it.get("sub") or it.get("subcat") or ""
+                if primary_owner(expected) and expected != sub and "子分类不同" not in blocked:
+                    blocked.append("子分类不同")
+                if code and actual_code and not same_code:
+                    blocked.append("同型号但立创编码冲突")
+                if len(_codes(r[6])) > 1:
+                    blocked.append("库存包含多个立创编码")
+                if len(_codes(it.get("spec")) | ({code} if code else set())) > 1:
+                    blocked.append("需求编码冲突")
+                notes.append("请核对库存规格中的原厂型号")
+                if not pkg_match(it.get("package"), r[2]):
+                    evidence = [e for e in evidence if e != "封装相同"]
+                basis = "" if blocked or len(it.get("suggestions") or []) > 1 else " · ".join(
+                    [sub, "原厂型号相同", *evidence])
+            else:
+                basis = _local_evidence(it, cat, need_val, model, sub, r, value, same_code, same_name,
+                                        blocked, notes, evidence)
             qty = parse_qty(r[3])
             held = holds.get((sub,key),0)
             candidates.append(dict(subcat=sub, key=list(key), name=r[0], brand=r[1], package=r[2],
                                    qty=str(max(0,qty-held)), stock=qty, held=held, location=r[4],
                                    spec=r[6], match_type="blocked" if blocked else "similar" if notes else "exact",
-                                   pkg_note="，".join(blocked+notes)))
+                                   code=actual_code, basis=basis, pkg_note="，".join(blocked+notes)))
         candidates.sort(key=lambda c: ({"exact":0,"similar":1,"blocked":2}[c["match_type"]],-int(c["qty"])))
-        results.append({"item":it, "candidates":candidates})
+        results.append({"item":original, "candidates":candidates})
     return results

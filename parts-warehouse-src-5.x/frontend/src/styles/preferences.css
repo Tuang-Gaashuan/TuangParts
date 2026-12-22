@@ -1,0 +1,184 @@
+/* 设置面板只滚动当前分类的内容，操作栏和分类切换保持在原位。 */
+.modal.modal-lg:has(> .preferences) {
+  width:min(930px,95vw); height:min(664px,92dvh); max-height:94dvh; padding:0; overflow:hidden;
+}
+.preferences {
+  --category-width:clamp(164px,21vw,192px);
+  --inset:clamp(20px,2.3vw,32px);
+  flex:1; display:grid; min-height:0;
+  grid-template-columns:var(--category-width) minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr);
+  font-size:var(--fs-sm);
+}
+.preference-header {
+  display:grid; grid-template-columns:var(--category-width) minmax(0,1fr) auto; grid-column:1/-1;
+  align-items:center; min-height:65px; padding-right:18px;
+}
+.preferences .preference-header h3, .preferences .preference-header h2 {
+  display:flex; align-items:center; align-self:stretch; gap:10px;
+  margin:0; font-size:calc(18px * var(--scale)); letter-spacing:0;
+}
+.preferences .preference-header h3 {
+  background:var(--surface-2); padding-left:24px; border-right:var(--separator);
+  font-family:var(--font-ui); font-size:calc(16px * var(--scale));
+}
+.preferences .preference-header h3 .ic { color:var(--text-2); --ic:18px }
+.preferences .preference-header h2 { padding-left:var(--inset); }
+.preference-nav, .preference-content, .preference-page {
+  display:flex; flex-direction:column; min-width:0; min-height:0;
+}
+.preference-nav { background:var(--surface-2); border-right:var(--separator); padding:2px 12px 15px; gap:4px; overflow:auto }
+.preference-nav button {
+  min-height:40px; display:flex; gap:10px; align-items:center; padding:9px 12px; position:relative;
+  font-size:var(--fs-sm); color:var(--text-2); border-radius:7px; text-align:left;
+}
+.preference-nav button span { line-height:1.4; overflow-wrap:anywhere }
+.preference-nav button:hover { background:var(--surface-3); color:var(--text) }
+.preference-nav button[aria-current] { background:var(--accent-soft); color:var(--ink); font-weight:600 }
+.preference-nav .ic { --ic:17px; flex:none; stroke-width:1.75 }
+.preference-nav i { flex:none; margin-left:auto; width:6px; height:6px; background:var(--ink); border-radius:50% }
+.preference-page { flex:1 }
+.preference-content { border-top:var(--separator); overflow-wrap:anywhere; }
+.preference-scroll {
+  flex:1; min-width:0; min-inline-size:0; min-height:0;
+  overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable;
+  padding:22px calc(var(--inset) - 8px) 26px var(--inset); margin:0; border:0;
+  animation:preference-in .14s var(--tp-ease-out);
+}
+@keyframes preference-in { from { opacity:.7; transform:translateY(2px) } }
+@media (prefers-reduced-motion:reduce) { .preference-scroll { animation:none } }
+.preference-section:not(details) { display:flex; flex-direction:column; gap:12px }
+.preference-section + .preference-section { margin-top:22px; padding-top:22px; border-top:var(--separator) }
+.preferences .preference-section h4 {
+  color:var(--text); font-size:var(--fs-base); line-height:1.45; font-family:var(--font-ui);
+  font-weight:600; margin:0; letter-spacing:0;
+}
+.preferences .hint, .preferences .file-hint {
+  color:var(--text-2); font:400 var(--fs-sm)/1.65 var(--font-ui);
+  margin:0; letter-spacing:0; white-space:normal;
+}
+.preferences .file-hint { font-size:var(--fs-xs); color:var(--text-3) }
+.preferences .preference-section .preference-row :is(h4,b) + p.hint { margin-top:4px }
+.preference-section > h4 + p.hint { margin-top:-5px }
+.preference-row { display:flex; align-items:center; justify-content:space-between; gap:16px; min-width:0; }
+.preference-row > :first-child { min-width:0 }
+.preference-row > :is(.btn,.link,.mode-seg) { flex:none }
+.preference-row .link { display:inline-flex; align-items:center; gap:5px; padding-block:5px; }
+.preference-row .link .ic { --ic:16px }
+.preference-row .actions { flex:none }
+.preferences .input-field { margin:0; display:flex; flex-direction:column; align-items:stretch; gap:7px; min-width:0 }
+.preferences .input-field > label { margin:0 }
+.preferences .input-field > .link { align-self:flex-start; }
+.preferences .actions { gap:8px }
+.preferences .actions .grow { min-width:0; width:auto; flex:1 1 160px }
+.preferences .input-field output { float:right; color:var(--ink); font-family:var(--num); font-variant-numeric:tabular-nums; font-weight:600 }
+.preferences .input-field input[type=range] { height:36px; cursor:pointer; }
+.preferences .input-field select { text-overflow:ellipsis; }
+.preference-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 20px }
+.preference-fields > * { min-width:0 }
+.preference-path {
+  display:block; padding:12px 14px; color:var(--text); font:var(--fs-sm)/1.55 var(--font-mono);
+  border-radius:8px; background:var(--surface-2); overflow-wrap:anywhere; user-select:all;
+}
+.preference-footer {
+  display:flex; align-items:center; flex-shrink:0; gap:10px; flex-wrap:wrap;
+  border-top:var(--separator); padding:14px var(--inset);
+}
+.preference-footer .btn-blue { min-width:94px }
+.preferences .cleanup summary { cursor:pointer; width:fit-content; color:var(--danger); font-size:var(--fs-sm); font-weight:550; line-height:1.6 }
+.preferences .cleanup .preference-row { margin-top:16px; }
+.preferences .cleanup .preference-row .hint { font-size:var(--fs-xs); }
+.preferences .cleanup .preference-row button { min-width:9em }
+.preferences .sheet { padding:15px; min-width:0; background:var(--surface-2); border:0; box-shadow:none }
+.preferences .sheet > p { margin:9px 0; line-height:1.65 }
+.preferences .sheet .preview-list { max-height:none; overflow:visible }
+.preferences .sheet summary { cursor:pointer; color:var(--ink) }
+.preferences .copy-counts { width:100%; border-collapse:collapse; font-size:var(--fs-sm); font-variant-numeric:tabular-nums }
+.preferences .copy-counts th, .preferences .copy-counts td { padding:6px 3px; text-align:right; border-bottom:var(--separator) }
+.preferences .copy-counts th:first-child { text-align:left }
+.palette-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(78px,1fr)); gap:10px }
+.palette-choice {
+  display:flex; flex-direction:column; text-align:center; align-items:stretch; gap:6px; border-radius:7px;
+  font-size:var(--fs-xs); color:var(--text-2); padding:2px 0;
+}
+.palette-choice[aria-pressed=true] { color:var(--ink); font-weight:600 }
+.palette-sample {
+  display:block; height:46px; position:relative; border-radius:6px;
+  background:var(--sample); box-shadow:inset 0 0 0 1px #80808035; overflow:hidden;
+}
+.palette-sample::before { content:""; position:absolute; inset:0 auto 0 0; width:23%; background:color-mix(in srgb,var(--sample-ink) 22%,#111820) }
+.palette-sample::after { content:""; position:absolute; top:10px; left:5%; width:13%; height:4px; border-radius:3px; background:color-mix(in srgb,var(--sample-ink) 48%,white) }
+.palette-sample i { position:absolute; left:32%; width:53%; top:10px; height:4px; border-radius:2px; background:color-mix(in srgb,var(--sample-ink) 22%,#94949480) }
+.palette-sample i:nth-child(2) { top:18px; width:36% }
+.palette-sample i:nth-child(3) { top:28px; height:8px; width:27%; background:var(--sample-ink) }
+.palette-choice:hover .palette-sample { outline:1px solid var(--line-strong); outline-offset:1px }
+.palette-choice[aria-pressed=true] .palette-sample { outline:2px solid var(--signal); outline-offset:2px }
+.color-options, .swatches, .custom-color { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.color-options { padding-top:3px; color:var(--text-2); justify-content:space-between }
+.swatches { gap:3px; }
+.swatches button {
+  width:30px; height:30px; border-radius:50%; padding:0; display:grid; place-items:center;
+  border:1px solid transparent; position:relative;
+}
+.swatches button:hover { border-color:var(--line-strong) }
+.swatches button[aria-pressed=true] { border-color:var(--text-2) }
+.swatches i { display:block; width:22px; height:22px; border-radius:50%; background:var(--swatch) }
+.swatches button:first-child i { background:linear-gradient(130deg,var(--swatch) 52%,var(--text-3) 52%) }
+.swatches button .ic { position:absolute; --ic:15px; color:var(--on-accent); stroke-width:2.5 }
+.custom-color {
+  gap:7px; border:var(--bd); border-radius:7px; padding:6px 9px;
+  cursor:pointer; font:var(--fs-xs)/1.35 var(--font-mono); color:var(--text);
+}
+.custom-color input[type=color] { width:18px; height:18px; min-height:0; padding:0; border:0; border-radius:4px; cursor:pointer; background:transparent; }
+.custom-color input[type=color]::-webkit-color-swatch-wrapper { padding:0 }
+.custom-color input[type=color]::-webkit-color-swatch { border:0; border-radius:4px; box-shadow:inset 0 0 0 1px #80808052 }
+.custom-color:focus-within { outline:2px solid var(--signal); outline-offset:2px }
+.preference-thumbnail { width:100%; object-fit:contain; background:var(--surface-2); max-height:160px; border-radius:8px; }
+
+@media (max-width:825px) {
+  .preferences { --inset:18px; --category-width:155px; }
+  .preference-nav button { padding-inline:9px; gap:7px; }
+  .preference-nav { padding-inline:9px; }
+  .preference-nav .ic { --ic:15px }
+  .preference-section + .preference-section { margin-top:18px; padding-top:18px; }
+  .palette-list { grid-template-columns:repeat(auto-fit,minmax(85px,1fr)); }
+  .swatches { order:1; flex-basis:100% }
+}
+@media (max-width:675px) {
+  .modal.modal-lg:has(> .preferences) { height:calc(100dvh - 22px); max-height:calc(100dvh - 22px); width:calc(100% - 4px); max-width:100% }
+  .preferences { --inset:16px; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr) }
+  .preference-header { grid-template-columns:auto minmax(0,1fr) auto; padding:8px 10px 6px var(--inset); min-height:52px }
+  .preferences .preference-header h3 { font-size:var(--fs-sm); color:var(--text-2); border:0; background:transparent; padding:0; gap:6px; }
+  .preferences .preference-header h3 .ic { --ic:15px }
+  .preferences .preference-header h2 { font-size:var(--fs-base) }
+  .preference-nav { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:0 9px 9px; border:0; background:transparent; gap:2px; }
+  .preference-nav button { justify-content:center; text-align:center; font-size:clamp(12px,var(--fs-xs),14px); min-height:34px; padding:6px 1px; }
+  .preference-nav i { position:absolute; right:2px; top:4px; width:5px; height:5px; }
+  .preference-nav .ic { display:none }
+  .preference-row { flex-wrap:wrap; gap:8px }
+  .preference-row .actions { flex-basis:auto; max-width:100% }
+  .preference-scroll { scrollbar-gutter:auto; padding:15px var(--inset); }
+  .preference-fields { grid-template-columns:1fr; gap:12px }
+  .preference-footer { padding:10px; gap:6px; justify-content:flex-end }
+  .preference-footer .btn { padding-inline:9px; min-width:0 }
+  .preference-footer .file-hint { font-size:var(--fs-xs); }
+  .preferences .sheet { padding:11px }
+  .preferences .copy-counts { font-size:var(--fs-xs); }
+  .palette-list { grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 10px }
+  .swatches { gap:4px; }
+  .swatches button { width:32px; height:32px; }
+}
+@media (max-width:430px) {
+  .preference-footer .file-hint { flex:1 1 48px; max-width:8em; font-size:12px; line-height:1.3 }
+  .preference-footer .file-hint + .spacer { display:none }
+  .palette-choice { font-size:clamp(12px,var(--fs-xs),13px); }
+  .preference-footer .btn { padding-inline:7px; font-size:clamp(13px,var(--fs-sm),14px) }
+  .preference-footer:has(.file-hint) .file-hint { margin-right:auto }
+  .preferences .sheet { padding:9px }
+}
+@media (max-height:470px) {
+  .preference-header { min-height:40px; padding-block:2px }
+  .preference-footer { padding-block:6px }
+  .preference-nav { padding-bottom:4px }
+  .preference-nav button { min-height:30px; padding-block:3px; }
+}

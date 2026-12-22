@@ -23,7 +23,7 @@ const views = {
 // BOM 计算耗时或失败都不影响首页读库存。
 function observe(path, target, failure, transform = value => value) {
   const retry = ref(0)
-  watch([() => state.dataVersion, retry], async (_, old, cleanup) => {
+  watch([() => state.dataVersion, () => path==="/api/dashboard" && state.cartVersion, retry], async (_, old, cleanup) => {
     let current = true
     cleanup(() => { current = false })
     failure.value = ""

@@ -7,17 +7,13 @@ from datetime import datetime
 from flask import Blueprint, g
 
 from api import arg, body, ctx, fail, ok
-from warehouse import brands, config, ledger, tables, workspace, shared_view
+from warehouse import brands, config, ledger, tables, workspace, shared_view, replenishment
 from warehouse.tables import UNCAT
 from warehouse.util import identity, parse_qty, units
 from warehouse.withdraw_match import item_code
 from warehouse.workspace import staple_slot as _slot
 
 bp = Blueprint("browse", __name__)
-
-# 补货提醒：一级分类 → 阈值（qty < 阈值时提醒）；None = 不提醒；未列出的用默认阈值
-LOW_STOCK_RULES = {"tool": None, "mcu": 2}
-
 
 def _cat_name(sub: str) -> str:
     if sub == shared_view.OTHER:
@@ -42,7 +38,7 @@ def _scope():
 def _matches(query, row):
     from warehouse.lookup import contains
     fields = [row.get(k, "") for k in ("name","brand","package","spec","location","note","display","handle")]
-    return contains(query, fields+[row["sub"], _cat_name(row["sub"])], row["name"], row["spec"])
+    return contains(query, fields+[row["sub"], _cat_name(row["sub"]), *row.get("bins", [])], row["name"], row["spec"])
 
 
 def _order(item):
@@ -62,37 +58,36 @@ def restock():
     data=workspace.read(root)
     entries=data.setdefault("staples",{})
     slot=_slot(sub,key)
-    if b.get("remove"):
-        entries.pop(slot,None)
+    group=_slot(sub,key[:4])
+    paused_on_remove = False
+    if "paused" in b:
+        muted = data.setdefault("pausedStock", {})
+        if type(b["paused"]) is not bool or slot in entries:
+            return fail("请刷新后选择普通库存行")
+        if b["paused"]:
+            if not any(list(identity(row)) == key for row in tables.load(root,sub)):
+                if not any(r["lowKey"] == group and r["key"] == key and r["depleted"]
+                           for r in replenishment.stock(root, data=data)):
+                    return fail("库存已变化，请刷新后再暂停")
+            muted[group] = dict(sub=sub, key=key[:4])
+        else:
+            if group not in muted:
+                return fail("请刷新后选择已暂停的规格")
+            muted.pop(group, None)
+    elif b.get("remove"):
+        removed = entries.pop(slot,None)
+        # 领空后取消常备，避免下一次刷新马上以「常用料」重新出现。
+        if removed and not any(identity(row)[:4] == tuple(key[:4]) for row in tables.load(root,sub)):
+            if any(r["lowKey"] == group and r["depleted"] for r in replenishment.stock(root, data=data)):
+                data.setdefault("pausedStock", {})[group] = dict(sub=sub, key=key[:4])
+                paused_on_remove = True
     else:
         if slot not in entries and not any(list(identity(row))==key for row in tables.load(root,sub)):
             return fail("库存行已变化，请刷新")
+        data.get("pausedStock", {}).pop(group, None)
         entries[slot]={"sub":sub,"key":key,"threshold":units(b.get("threshold"),"数量下限")}
     workspace.save(root,data)
-    return ok()
-
-
-def _low(data_dir: str, threshold: int, *, pinned=False) -> list:
-    out = []
-    unseen = dict(workspace.read(data_dir).get("staples",{}))
-    for sub, rows in tables.all_tables(data_dir).items():
-        owner = config.primary_owner(sub)
-        for it in _items(sub, rows):
-            entry=unseen.pop(_slot(sub,it["key"]),None)
-            if not entry and (pinned or (owner in LOW_STOCK_RULES and LOW_STOCK_RULES[owner] is None)):
-                continue
-            th = entry["threshold"] if entry else LOW_STOCK_RULES.get(owner) or threshold
-            q = parse_qty(it["qty"])
-            if q < th or pinned:
-                out.append({**it, "qty": q, "threshold": th, "cat": _cat_name(sub), "pinned":bool(entry)})
-    for record in unseen.values():
-        key=record["key"]
-        out.append({**record,"qty":0,"name":key[0],"brand":key[1],"package":key[2],"spec":key[3],
-                    "location":key[4] if len(key)>4 else "","cat":_cat_name(record["sub"]),"pinned":True})
-    for it in out:
-        it["code"] = item_code(it)
-        it["lowKey"] = _slot(it["sub"], it["key"])
-    return sorted(out, key=lambda x: x["qty"])
+    return ok(pausedOnRemove=paused_on_remove)
 
 
 @bp.get("/api/categories")
@@ -130,6 +125,7 @@ def table():
     for it in items:
         it["held"] = holds.get((sub,tuple(it["key"])),0)
         it["floor"] = aux.get("staples",{}).get(_slot(sub,it["key"]),{}).get("threshold")
+        it["threshold"] = replenishment.default_limit(sub)
         it["sort_value"] = (norm_value(config.primary_owner(sub),it["name"]) or ("",None))[1]
     return ok(sub=sub, cat=_cat_name(sub), fields=fields, items=items,
               total_qty=sum(parse_qty(r[tables.QTY]) for r in rows))
@@ -162,7 +158,19 @@ def search():
 
 @bp.get("/api/lowstock")
 def lowstock():
-    return ok(items=_low(ctx().data_dir, units(arg("threshold", "10"),"默认阈值"), pinned=arg("pinned")=="1"))
+    root = ctx().data_dir
+    aux = workspace.read(root)
+    paused = arg("paused") == "1"
+    rows = replenishment.stock(root, units(arg("threshold", "10"), "默认阈值"),
+                               chip_threshold=units(arg("chipThreshold", "2"), "芯片阈值"),
+                               scope=arg("scope", "default"),
+                               pinned=arg("pinned") == "1", paused=paused, data=aux)
+    errors = []
+    if arg("detail") == "1" and not paused:
+        from warehouse.assistant_data import restock_review
+        errors = restock_review(root, rows, aux)
+    return ok(items=rows, errors=errors, pending=sum(bool(r["unlistedQty"]) for r in rows),
+              cartVersion=aux.get("cart_version", 0))
 
 
 @bp.get("/api/shelf")
@@ -182,7 +190,11 @@ def shelf():
     offset=max(0,parse_qty(arg("offset","0")))
     entries=[]
     if kind in ("low","pinned"):
-        entries=_low(root,10,pinned=kind=="pinned")
+        entries=replenishment.stock(root, pinned=kind=="pinned", scope=arg("lowScope","default"), data=aux)
+        if kind == "low":
+            entries = [it for it in entries if it["unlistedQty"]]
+        entries = [it for it in entries if (not group or group == config.primary_owner(it["sub"]))
+                   and (not subfilter or subfilter == it["sub"])]
     elif own:
         for sub,rows in tab.items():
             if (kind=="uncat")!=(sub==UNCAT):
@@ -200,16 +212,19 @@ def shelf():
         sub=it["sub"]
         if not it.get("friend"):
             it["group"]=config.primary_owner(sub) or "unclassified"
-            it["held"]=reserved.get((sub,tuple(it["key"])),0)
+            if "held" not in it:
+                it["held"]=reserved.get((sub,tuple(it["key"])),0)
         if kind=="held" and not it["held"]:
             continue
         if query and not _matches(query,it):
             continue
         matches.append(it)
     sort=arg("sort")
-    if sort in ("qty","name","location","package","brand","held","spec"):
+    if kind in ("low","pinned") and sort == "qty":
+        sort = "available"
+    if sort in ("qty","name","location","package","brand","held","spec","available"):
         matches.sort(key=lambda it:it["display"] if sort=="location" and it.get("friend") else
-                     it.get(sort) or (0 if sort in ("qty","held") else ""), reverse=arg("desc")=="1")
+                     it.get(sort) or (0 if sort in ("qty","held","available") else ""), reverse=arg("desc")=="1")
     elif shared:
         matches.sort(key=_order)
     page=matches[offset:offset+size]
@@ -229,7 +244,7 @@ def dashboard():
     stats = {"kinds": sum(len(r) for r in formal.values()), "subs": len(formal),
              "qty": sum(parse_qty(x[tables.QTY]) for r in formal.values() for x in r),
              "uncat": len(tabs.get(UNCAT, []))}
-    low = _low(c.data_dir, 10)
+    low = [it for it in replenishment.stock(c.data_dir) if it["unlistedQty"]]
     held=workspace.reserved(workspace.read(c.data_dir))
     stats["held"]=sum(held.values())
     stats["pinned"]=len(workspace.read(c.data_dir).get("staples",{}))
