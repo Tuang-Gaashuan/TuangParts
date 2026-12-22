@@ -11,6 +11,12 @@ installer/setup-*/
 *.log
 .pytest_cache/
 data/
+friends-data/
+friends-site.txt
+parts-studio.txt
+cart-v1.json
+.env
+.env.local
 workspace.json
 ledger.jsonl
 .tuangparts-*

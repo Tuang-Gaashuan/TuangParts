@@ -11,6 +11,7 @@
 
 | 版本 | 源码 | 说明 |
 | --- | --- | --- |
+| 5.2.6（开发版） | [parts-warehouse-src-5.x/](parts-warehouse-src-5.x/) | 项目备料、好友共享、采购核对与只读 MCP。试用请先看 [5.x 运行和迁移说明](parts-warehouse-src-5.x/README.md) |
 | **4.0.2（最新）** | [parts-warehouse-src-4.0.0/](parts-warehouse-src-4.0.0/) | 关于与 GitHub 版本检测 + BOM 清单独立迁移 + 搜索/品牌库/账本修复 + 工程整理 |
 | 4.0.1 | 同 4.0.2 源码目录 | 0 数量元器件修复 |
 | 4.0.0 | 同 4.0.2 源码目录 | Codex 风格工作区 + 全库搜索 + 数据包导入分类修复 |
