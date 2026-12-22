@@ -20,13 +20,15 @@ def path(data_dir: str) -> str:
 
 
 def append(data_dir: str, action: str, details: list, *, reason: str = "", source: str = "",
-           undo_of: str = "", undo_idx=None) -> dict:
+           undo_of: str = "", undo_idx=None, flags=None) -> dict:
     rec = {"id": "L-" + uuid.uuid4().hex[:12], "time": now(), "action": action, "reason": reason,
-           "source": source, "undo_of": undo_of, "undo_idx": list(undo_idx or []),
+           "flags": flags or {}, "source": source, "undo_of": undo_of, "undo_idx": list(undo_idx or []),
            "total_delta": sum(int(d.get("delta") or 0) for d in details), "details": details}
     os.makedirs(data_dir, exist_ok=True)
     with open(path(data_dir), "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return rec
 
 
@@ -46,9 +48,10 @@ def _read(data_dir: str) -> list:
 
 def _decorate(recs: list) -> list:
     """补上 status / undoable / 每条明细的 undone；旧记录的 record_id、subcat 映射成新字段名。"""
+    restored = {r.get("flags", {}).get("restored") for r in recs}
     undone: dict = {}
     for r in recs:
-        if r.get("undo_of") and str(r.get("id", "")).startswith("L-"):
+        if r.get("id") not in restored and r.get("undo_of") and str(r.get("id", "")).startswith("L-"):
             undone.setdefault(r["undo_of"], set()).update(r.get("undo_idx") or [])
     out = []
     for r in recs:
@@ -65,7 +68,10 @@ def _decorate(recs: list) -> list:
         r["details"] = dets
         n = sum(d["undone"] for d in dets)
         r["status"] = "已撤回" if dets and n == len(dets) else "部分撤回" if n else "正常"
-        r["undoable"] = new and r.get("action") != UNDO and bool(dets) and n < len(dets)
+        r["undoable"] = new and r.get("action") != UNDO and not r.get("flags", {}).get("locked") and bool(dets) and n < len(dets)
+        r["can_restore"] = r["id"] not in restored and r.get("flags",{}).get("can_restore",False) and bool(dets)
+        if r["id"] in restored:
+            r["status"] = "已恢复"
         out.append(r)
     return out
 

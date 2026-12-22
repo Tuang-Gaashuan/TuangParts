@@ -3,15 +3,17 @@
 import { dataUrl } from "./api.js";
 
 export const THEMES = {
-  "light-blue": ["#f1f2ee", "#12784b", "浅色"],
+  "light-blue": ["#f6f8fb", "#265dea", "浅色"],
   "dark":       ["#121619", "#5fd08c", "深色"],
   "green":      ["#edf2ec", "#0b6b41", "墨绿"],
   "orange":     ["#f6f0e7", "#a8541a", "暖橙"],
   "purple":     ["#f1eff7", "#5b3fc4", "紫色"],
 };
 
+const SC = '"Noto Sans SC","Source Han Sans SC","思源黑体 CN","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif';
 export const FONT_STACKS = {
-  system: '"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI","PingFang SC",sans-serif',
+  system: '"Segoe UI Variable Text","Segoe UI",'+SC,
+  notosc: SC,
   yahei: '"Microsoft YaHei UI","Microsoft YaHei",sans-serif',
   "yahei-light": '"Microsoft YaHei Light","Microsoft YaHei UI",sans-serif',
   microsoft: '"Microsoft YaHei UI","Microsoft YaHei",sans-serif',
@@ -30,7 +32,7 @@ export const FONT_STACKS = {
   consolas: '"Consolas","Cascadia Mono","Microsoft YaHei UI",monospace',
 };
 export const FONT_NAMES = [
-  ["system", "系统默认（雅黑 + Segoe）"], ["yahei", "微软雅黑"], ["yahei-light", "微软雅黑 Light"],
+  ["system", "自动 · 思源黑体 / 雅黑"], ["notosc", "Noto Sans SC · 中文黑体"], ["yahei", "微软雅黑"], ["yahei-light", "微软雅黑 Light"],
   ["dengxian", "等线 DengXian"], ["simhei", "黑体 SimHei"], ["simsun", "宋体 SimSun"], ["kaiti", "楷体 KaiTi"],
   ["fangsong", "仿宋 FangSong"], ["stxihei", "华文细黑"], ["stsong", "华文宋体"], ["youyuan", "幼圆"],
   ["segoe", "Segoe UI"], ["bahnschrift", "Bahnschrift（工程感）"], ["cascadia", "Cascadia Code（等宽）"],
@@ -38,7 +40,9 @@ export const FONT_NAMES = [
 ];
 
 export const HEADING_STACKS = {
-  auto: "",
+  auto: '"Segoe UI Variable Display",'+SC,
+  notosc: SC,
+  notoserif: '"Noto Serif SC","Source Han Serif SC","思源宋体 CN","STZhongsong","华文中宋",'+SC,
   stzhongsong: '"STZhongsong","华文中宋","SimSun",serif',
   stsong: '"STSong","华文宋体","SimSun",serif',
   simsun: '"SimSun","宋体",serif',
@@ -52,7 +56,7 @@ export const HEADING_STACKS = {
   mono: '"Cascadia Mono","Cascadia Code",Consolas,monospace',
 };
 export const HEADING_NAMES = [
-  ["auto", "跟随主题（Bahnschrift + 雅黑）"], ["stzhongsong", "华文中宋（推荐）"], ["stsong", "华文宋体"],
+  ["auto", "自动 · 中文黑体"], ["notosc", "Noto Sans SC · 中文黑体"], ["notoserif", "Noto Serif SC · 中文宋体"], ["stzhongsong", "华文中宋"], ["stsong", "华文宋体"],
   ["simsun", "宋体"], ["stxihei", "华文细黑"], ["stkaiti", "华文楷体"], ["simhei", "黑体"], ["youyuan", "幼圆"],
   ["lisu", "隶书"], ["sthupo", "华文琥珀"], ["bahnschrift", "Bahnschrift"], ["mono", "等宽（数据感）"],
 ];
@@ -135,7 +139,12 @@ export function applyLook(s) {
   body.setAttribute("data-theme", theme);
 
   root.style.setProperty("--app-font-scale", String((s.font_size ?? 100) / 100));
-  body.style.fontFamily = FONT_STACKS[s.font_family] || FONT_STACKS.system;
+  const face = FONT_STACKS[s.font_family] || FONT_STACKS.system;
+  body.style.fontFamily = face;
+  body.style.setProperty("--font-ui",face);
+  body.style.setProperty("--num",'"Segoe UI Variable Text","Segoe UI",'+face);
+  body.style.setProperty("--font-mono",'"Cascadia Mono","Cascadia Code",Consolas,'+face);
+  body.dataset.type = s.font_family || "system";
   body.style.setProperty("--workspace-overlay-alpha", String((s.dark_strength ?? 72) / 100));
   const heading = HEADING_STACKS[s.heading_font] || "";
   if (heading) body.style.setProperty("--font-display", heading);

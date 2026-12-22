@@ -1,20 +1,6 @@
-"""TuangParts 启动器：桌面窗口（默认，不开端口）/ 本地 HTTP 服务（调试）。
-
-为什么要自己写：旧发行包把 Flask 入口编译进 exe，绑定死 5000 端口、且以 GUI 子系统运行
-（没有 stdout，Flask 启动横幅写日志时会抛 OSError 22，服务直接起不来）。这里：
-
-- 桌面模式：页面内联进 WebView2，前端经 pywebview js_api 在进程内调路由表（bridge.py），
-  不监听任何端口，也就没有「端口被占 / 被系统保留 → 白屏」和本机其他网页越权调接口的问题；
-- --no-window：用 werkzeug 的 make_server 起服务，不经过 `flask run` 的日志横幅；
-- HTTP 模式端口先试 5000，被占用/被系统保留时自动换一个空闲端口；
-- 桌面窗口用 pywebview（WebView2）；不可用时退回默认浏览器；
-- stdout/stderr 在窗口模式下重定向到 logs/app.log，避免写控制台崩溃。
-
-命令行：
-  python app.py                 # 正常启动（窗口，无端口）
-  python app.py --no-window     # 只起 HTTP 服务，便于调试/被浏览器访问/跑 smoke_test
-  python app.py --no-window --port 5099  # 指定端口（仅 HTTP 模式）
-  python app.py --data-dir DIR  # 临时覆盖数据目录（不写 settings.json）
+"""TuangParts 桌面启动器。默认用 WebView2 在进程内操作当前仓库。
+--no-window 只在本机提供开发服务。--friends-window 打开独立好友服务面板。
+--hub 运行独立好友服务。--self-test 在临时目录自检桌面及本机 HTTPS 服务。
 """
 from __future__ import annotations
 
@@ -87,6 +73,16 @@ def wait_ready(port: int, timeout: float = 15.0) -> bool:
 class Api(Bridge):
     """暴露给前端的全部能力：request/data_url/ui_set（见 bridge.py）+ 原生对话框。"""
 
+    def friends_host(self):
+        """打开好友服务控制面板。面板启动后仍由用户选择地址并启动。"""
+        import subprocess
+        if FROZEN:
+            args=[sys.executable,"--friends-window"]
+        else:
+            args=[sys.executable,str(Path(__file__).resolve()),"--friends-window"]
+        subprocess.Popen(args, cwd=str(app_dir()), creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        return True
+
     def choose_dir(self) -> str:
         try:
             import webview
@@ -139,6 +135,24 @@ def block_until_ctrl_c(srv) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args_in = sys.argv[1:] if argv is None else argv
+    if "--mcp" in args_in or (FROZEN and Path(sys.executable).stem=="TuangParts-MCP"):
+        from warehouse.mcp_service import serve
+        return serve(app_dir())
+    if "--self-test" in args_in:
+        setup_logging(app_dir())
+        from diagnostics import check_desktop
+        return check_desktop(web_dir(app_dir()),Api)
+    if "--friends-window" in args_in or (FROZEN and Path(sys.executable).stem in ("TuangParts-Friends","启动好友服务")):
+        from community.controller import window
+        setup_logging(app_dir())
+        window(app_dir(),web_dir(app_dir()))
+        return 0
+    if "--hub" in args_in:
+        from community.service import main as run_hub
+        setup_logging(app_dir())
+        run_hub([x for x in args_in if x!="--hub"])
+        return 0
     parser = argparse.ArgumentParser(description="TuangParts")
     parser.add_argument("--port", type=int, default=5000, help="仅 HTTP 模式使用")
     parser.add_argument("--no-window", action="store_true")
@@ -147,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
 
     base = app_dir()
     setup_logging(base)
-    sys.path.insert(0, str(base))
+    if not FROZEN:
+        sys.path.insert(0, str(base))
 
     from server import Ctx, create_app
 
@@ -164,6 +179,17 @@ def main(argv: list[str] | None = None) -> int:
         block_until_ctrl_c(srv)
         return 0
 
+    def warm_inventory():
+        from warehouse import tables, transaction
+        try:
+            path=data_dir()
+            with transaction.local(path):
+                tables.all_tables(path,with_uncat=True)
+        except (OSError, ValueError):
+            # 首屏接口会报告文件错误，预读失败不阻止窗口启动。
+            return
+
+    threading.Thread(target=warm_inventory, name="inventory-warmup", daemon=True).start()
     try:
         import webview
 

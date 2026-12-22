@@ -5,12 +5,14 @@
     op.adjust("贴片电阻", key, -5)
     rec = op.commit()          # 写盘 + 记一条账本；没变化返回 None
 
-元件按身份 key = (名称, 品牌, 封装, 规格) 定位，不用行号。commit 前所有改动只在内存；
+元件按身份 key = (名称, 品牌, 封装, 规格[, 库位]) 定位，不用行号。commit 前所有改动只在内存；
 commit 逐表原子写，任何一张写失败就把已写的表还原成旧样并抛 OpError，不记账本。
 """
-from warehouse import ledger, tables
+from pathlib import Path
+from uuid import uuid4
+from warehouse import ledger, tables, transaction, workspace
 from warehouse.tables import QTY, UNCAT
-from warehouse.util import cell, identity, parse_qty
+from warehouse.util import cell, identity, parse_qty, units
 
 
 class OpError(Exception):
@@ -46,7 +48,15 @@ def diff(sub: str, old: list, new: list) -> list:
                     "before": before, "after": after,
                     "delta": (parse_qty(after[QTY]) if after else 0) - (parse_qty(before[QTY]) if before else 0)})
 
+    from collections import Counter
+    n_old = Counter(identity(r)[:4] for r in old)
+    n_new = Counter(identity(r)[:4] for r in new)
+    one = {identity(r)[:4]: identity(r) for r in old}
     for r in new:
+        base = identity(r)[:4]
+        if n_old[base] == n_new[base] == 1 and one[base] != identity(r):
+            put("update", pool[one[base]].pop(), r)
+            continue
         cands = pool.get(identity(r)) or []
         if r in cands:
             cands.remove(r)
@@ -67,6 +77,14 @@ class Op:
         self.undo_of, self.undo_idx = undo_of, list(undo_idx or [])
         self.old: dict = {}
         self.tabs: dict = {}
+        self.files = {}
+        self.state = None
+        self.flags = {}
+
+    def aux(self):
+        if self.state is None:
+            self.state = workspace.read(self.data_dir)
+        return self.state
 
     def rows(self, sub: str) -> list:
         """该表的工作副本（第一次访问时读盘并留快照）。"""
@@ -83,8 +101,14 @@ class Op:
 
     def _need(self, sub: str, key) -> int:
         i = self.find(sub, key)
+        if i < 0 and len(key) == 4:
+            hits = [j for j,r in enumerate(self.rows(sub)) if identity(r)[:4] == tuple(key)]
+            if len(hits) == 1:
+                return hits[0]
+            if hits:
+                raise OpError("该元件有多个库位，请刷新并选择具体库位")
         if i < 0:
-            raise OpError(f"「{sub}」里找不到「{cell(key[0]) or '(无名称)'}」，可能已被删除或改名，请刷新")
+            raise OpError(f"「{sub}」里找不到「{cell(key[0] if key else "") or '(无名称)'}」，可能已被删除或改名，请刷新")
         return i
 
     # ── 操作 ───────────────────────────────────────────
@@ -93,9 +117,14 @@ class Op:
         row = tables.row_from_item(sub, item)
         if sub != UNCAT and parse_qty(row[QTY]) <= 0:
             raise OpError(f"「{_name(row)}」数量必须大于 0")
+        if row[QTY]:
+            row[QTY] = str(units(row[QTY]))
         if not row[0]:
             raise OpError("名称/型号不能为空")
         i = self.find(sub, identity(row))
+        if i < 0 and row[4] and not self.old[sub]:
+            # 同一批入库时允许补齐刚刚录入的空库位。
+            i = self.find(sub, identity(row)[:4])
         if i < 0:
             self.rows(sub).append(row)
             return row
@@ -126,9 +155,13 @@ class Op:
             new[tables.SUBCAT_COL] = sub
             if parse_qty(new[QTY]) <= 0:
                 raise OpError("数量必须大于 0；不要了请用删除")
+        if new[QTY]:
+            new[QTY] = str(units(new[QTY]))
         if not new[0]:
             raise OpError("名称/型号不能为空")
-        j = next((n for n, r in enumerate(rows) if n != i and identity(r) == identity(new)), -1)
+        j = next((n for n, r in enumerate(rows) if n != i and (identity(r) == identity(new) or (identity(r)[:4] == identity(new)[:4] and not (r[4] and new[4])))), -1)
+        if identity(new)[:4] != identity(rows[i])[:4] or j >= 0:
+            self.flags["linked"] = True
         if j < 0:
             rows[i] = new
             return
@@ -147,12 +180,14 @@ class Op:
             if fields:
                 self.update(src, key, fields)
             return
+        self.flags["linked"] = True
         item = tables.item_from_row(src, self.remove(src, key))
         item.update(fields or {})
         self.add(dst, item)
 
     def merge_duplicates(self, sub: str) -> int:
         """同身份的多行并成一行，返回并掉的行数。"""
+        self.flags["linked"] = True
         rows, seen, gone = self.rows(sub), {}, 0
         for r in list(rows):
             k = identity(r)
@@ -175,23 +210,38 @@ class Op:
             if new != self.old[sub]:
                 changed.append((sub, new))
                 details += diff(sub, self.old[sub], new)
-        done = []
-        try:
-            for sub, new in changed:
-                tables.save(self.data_dir, sub, new)
-                done.append(sub)
-        except Exception as e:
-            for sub in done:
-                try:
-                    tables.save(self.data_dir, sub, self.old[sub])
-                except Exception:
-                    pass
-            hint = "（文件可能正被 Excel 打开）" if isinstance(e, PermissionError) else ""
-            raise OpError(f"写入失败{hint}：{e}；本次操作已全部取消") from e
-        if not details and not self.undo_of:
+        for b in self.flags.get("bom_added", []):
+            details.append({"table": "BOM清单", "kind": "bom", "name": b["name"], "delta": 0})
+        if not details and not self.undo_of and not self.files and self.state is None:
             return None
-        return ledger.append(self.data_dir, self.action, details, reason=self.reason, source=self.source,
-                             undo_of=self.undo_of, undo_idx=self.undo_idx)
+        if changed and self.source=="friends":
+            # 独立于账本的交接标记，避免还原点退回已经交付的库存。
+            self.aux()["share_revision"]=uuid4().hex
+        paths = [tables.path(self.data_dir, sub) for sub, _ in changed] + list(self.files)
+        paths.append(ledger.path(self.data_dir))
+        if self.state is not None:
+            paths.append(Path(self.data_dir) / transaction.STATE)
+        workspace.validate(self.state if self.state is not None else workspace.read(self.data_dir), dict(changed))
+        for sub, _ in changed:
+            if tables.load(self.data_dir, sub) != self.old[sub]:
+                raise OpError(f"「{sub}」已被其他程序修改，请刷新重试")
+        try:
+            with transaction.protect(self.data_dir, paths):
+                for sub, new in changed:
+                    tables.save(self.data_dir, sub, new)
+                for path, data in self.files.items():
+                    if data is None:
+                        Path(path).unlink()
+                    else:
+                        transaction.replace(path, data)
+                if self.state is not None:
+                    workspace.save(self.data_dir, self.state)
+                return ledger.append(self.data_dir, self.action, details, reason=self.reason, source=self.source,
+                                     undo_of=self.undo_of, undo_idx=self.undo_idx, flags=self.flags)
+        except Exception as e:
+            hint = "（文件可能正被 Excel 打开）" if isinstance(e, PermissionError) else ""
+            state = "保留了恢复日志，请关闭占用的文件后重试" if (Path(self.data_dir) / transaction.JOURNAL).exists() else "本次操作已取消"
+            raise OpError(f"写入失败{hint}：{e}，{state}") from e
 
 
 def intake(data_dir: str, items: list, reason: str = "", source: str = "text"):
@@ -204,7 +254,15 @@ def intake(data_dir: str, items: list, reason: str = "", source: str = "text"):
         sub = it.get("sub") or UNCAT
         if not tables.exists_sub(sub):
             sub = UNCAT
-        row = dict(it, qty=str(parse_qty(it.get("qty"))), source=it.get("raw", ""))
+        receipt = str(it.get("receipt_id") or "").strip()
+        if receipt:
+            source_ids = op.aux().setdefault("receipts", {})
+            if receipt in source_ids:
+                raise OpError(f"「{it['name']}」已经收货，请勿重复入库")
+            source_ids[receipt] = str(it["name"])
+            op.flags.setdefault("receipts", []).append(receipt)
+            op.flags["linked"] = True
+        row = dict(it, qty=cell(it.get("qty")), source=it.get("raw", ""))
         if sub != UNCAT and parse_qty(row["qty"]) <= 0:
             raise OpError(f"「{row['name']}」数量必须大于 0")
         op.add(sub, row)

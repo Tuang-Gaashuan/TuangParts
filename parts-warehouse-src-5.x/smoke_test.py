@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""HTTP 冒烟测试（5.0 API）：对着 `app.py --no-window --data-dir <临时目录>` 跑一遍主流程。
+"""HTTP 冒烟测试（5.1 API）：对着 `app.py --no-window --data-dir <临时目录>` 跑一遍主流程。
 
 用法: python smoke_test.py [base]      失败时退出码 1。务必用临时数据目录，它会写入演示数据。
 """

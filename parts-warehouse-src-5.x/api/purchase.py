@@ -49,7 +49,7 @@ def export():
     lines = [f"TuangParts 采购清单 · {now:%Y-%m-%d %H:%M}", f"共 {len(items)} 项", ""]
     for i, it in enumerate(items, 1):
         name, pkg, spec, qty = (str(it.get(k) or "").strip() for k in ("name", "package", "spec", "qty"))
-        lines.append(" ".join(x for x in (f"{i}.", name, pkg, spec, f"× {qty}") if x))
+        lines.append(" ".join(x for x in (f"{i}.", name, it.get("brand"), pkg, spec,it.get("code"), f"× {qty}") if x))
         lines.append(f"   淘宝: {taobao.search_url(' '.join(x for x in (name, pkg, spec) if x))}")
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

@@ -1,62 +1,177 @@
 <script setup>
-import { ref, watch } from "vue";
-import { get } from "../api.js";
-import { state, go } from "../state.js";
+import { watch, ref, computed } from "vue"
+import { get } from "../api.js"
+import { state, go, inventory, needLogin, uiGet, uiSet } from "../state.js"
+import { number, stamp, openBom, createBom, actionsCount, localTime } from "../flows.js"
+import { openMarket } from "../market.js"
+import Shelf from "../components/Shelf.vue"
+import Chip from "../components/Chip.vue"
 
-const d = ref(null);
-async function load() {
-  try { d.value = await get("/api/dashboard"); } catch { /* 已提示 */ }
+const d = ref(null)
+const projects = ref(null)
+const error = ref("")
+const projectError = ref("")
+const mode = ref(uiGet("shelf_home", ""))
+const colors = ["var(--signal)", "#49af9d", "#d8a052", "#7594d0", "#a7b2bc"]
+const views = {
+  all: { label: "全部库存", total: d => d.stats.kinds+(state.inbox?.sharedCount||0), open: () => {state.stockScope="both";inventory()} },
+  low: { label: "待补货", total: d => d.low_count, open: () => go("lowstock") },
+  uncat: { label: "待归类", total: d => d.stats.uncat, open: () => go("browse", { sub: "未分类", targetKey: null }) },
+  held: { label: "项目预留", total: d => number(d.stats.held) + " 件", open: () => go("boms") },
 }
-watch(() => state.dataVersion, load, { immediate: true });
-const time = (t) => String(t || "").replace("T", " ").slice(5, 16);
-const signed = (n) => (n > 0 ? "+" + n : String(n || 0));
-</script>
 
+// BOM 计算耗时或失败都不影响首页读库存。
+function observe(path, target, failure, transform = value => value) {
+  const retry = ref(0)
+  watch([() => state.dataVersion, retry], async (_, old, cleanup) => {
+    let current = true
+    cleanup(() => { current = false })
+    failure.value = ""
+    try {
+      const result = await get(path, null, { quiet: true })
+      if (current) target.value = transform(result)
+    } catch (e) {
+      if (current) failure.value = e.message
+    }
+  }, { immediate: true })
+  return () => retry.value++
+}
+const load = observe("/api/dashboard", d, error, stats => {
+  if (!Object.hasOwn(views, mode.value)) {
+    mode.value = stats.low_count ? "low" : stats.stats.uncat ? "uncat" : "all"
+  }
+  return stats
+})
+const loadProjects = observe("/api/projects/summary", projects, projectError, p => p.items.slice(0, 3))
+const bands = computed(() => {
+  const items = d.value.distribution
+  const top = items.slice(0, 4)
+  if (items.length > 4) {
+    const qty = items.slice(4).reduce((sum, x) => sum + x.qty, 0)
+    top.push({ key: "", name: "另 " + (items.length - 4) + " 类", qty })
+  }
+  return top
+})
+const free = computed(() => Math.max(0, d.value.stats.qty - d.value.stats.held))
+const warehouse = computed(() => {
+  if (state.user?.primary) return "我的原仓库"
+  if (state.user) return state.user.display + (state.user.offline ? " 的离线仓库" : state.user.remote ? " 的个人仓库" : " 的本机仓库")
+  return state.device?.server ? "本机仓库" : "本地游客仓库"
+})
+const signed = n => n > 0 ? "+" + number(n) : number(n)
+const kitProgress = b => b.copies ? Math.min(100, 100 * b.kits / b.copies) : 0
+function select(name) {
+  mode.value = name
+  uiSet("shelf_home", name)
+}
+
+const unread = computed(() => state.inbox?.loans?.filter(l => l.unread).length || 0)
+const action = computed(actionsCount)
+const tagline = computed(() => {
+  if (!state.user) {
+    const cloud = state.device?.cloud
+    if (cloud?.enabled) {
+      if (cloud.offline) return "私有云暂时离线"
+      return cloud.count == null ? "已开启私有同步" : "私有云已同步 " + number(cloud.count) + " 种物料"
+    }
+    return state.device?.setup ? "电脑关机后，好友仍可按权限领用。" : "按好友设置查库存和领用权限。"
+  }
+  if (!state.user.remote && !action.value) return "仅本机账号。跨电脑共享请先连接同一共享站。"
+  if (unread.value) return "好友已领用 · " + unread.value + " 条新记录"
+  if (state.inbox?.offline || state.user.offline) return "当前离线，可查看获准的副本。"
+  if (action.value) return action.value + " 项待处理"
+  if (state.inbox?.catalog?.stamp) return "库存同步于 " + localTime(state.inbox.catalog.stamp)
+  return "普通库存未共享"
+})
+const cta = computed(() => {
+  if (!state.user) return state.device?.setup ? "开通站主账号" : "登录 / 注册"
+  if (!state.user.remote && !action.value) return "连接共享站"
+  if (unread.value) return "查看领用"
+  return action.value ? "查看待办" : "找物料"
+})
+function social() {
+  if (!state.user) return needLogin()
+  if (!state.user.remote && !action.value) return needLogin("friends",true)
+  let tab = "find"
+  if (unread.value) tab = "loans"
+  else if (state.inbox?.friends?.some(f => f.state === "pending" && f.created_by !== state.user.id)) tab = "contacts"
+  else if (state.inbox?.pending?.length) tab = "mine"
+  else if (action.value) tab = "loans"
+  go("friends", { friendsTab: tab, friendsQuery: "", friendSource: "", borrowItem: null })
+}
+</script>
 <template>
-  <section class="workspace-home" data-kicker="01 · 工作区">
-    <div class="workspace-page-head">
-      <div><h1>库存总览</h1><p>本地元器件库存与最近操作。</p></div>
-      <button class="workspace-search" type="button" @click="go('search', { q: '' })"><span>⌕</span><span>搜索型号、品牌、库位</span><kbd>Ctrl K</kbd></button>
+ <section class="home52">
+  <div v-if="error" class="notice bad" role="alert">{{error}} <button class="link" @click="load">重试</button></div>
+  <template v-else-if="d">
+   <div class="bench-grid">
+    <div class="sum-section">
+     <div class="bench-title">
+      <div><span class="warehouse-name"><i></i>{{warehouse}}</span>
+       <div class="stock-summary metrics">
+        <button @click="state.stockScope='mine';inventory()"><strong>{{number(d.stats.kinds)}}</strong> 条库存</button>
+        <span class="sum-slash">/</span>
+        <button @click="state.stockScope='mine';inventory()"><strong>{{number(d.stats.qty)}}</strong> 件在库</button>
+        <button v-if="state.inbox?.sharedCount" class="stock-free shared-total" @click="state.stockScope='friends';inventory()"><svg class="ic"><use href="#i-people"/></svg> 好友 {{number(state.inbox.sharedCount)}} 条</button>
+        <button v-if="d.stats.held" class="stock-free" @click="select('held')">可用 <b>{{number(free)}}</b> 件</button>
+       </div>
+      </div>
+      <div class="actions"><button class="btn" @click="go('outbound')"><svg class="ic"><use href="#i-box-out"/></svg>核料出库</button>
+       <button class="btn btn-blue" @click="go('intake')"><svg class="ic"><use href="#i-plus"/></svg>入库</button></div>
+     </div>
+     <div v-if="d.stats.qty" class="stock-band">
+      <div class="ribbon" aria-label="各分类在库件数">
+       <button v-for="(b,i) in bands" :key="b.key" :style="{background:colors[i],flexGrow:b.qty}" :aria-label="b.name+' '+b.qty+' 件'" :title="b.name+' · '+number(b.qty)+' 件'" @click="inventory(b.key)"></button>
+      </div>
+      <div class="legend"><button v-for="(b,i) in bands" :key="b.key" @click="inventory(b.key)" :title="b.key ? b.name : '查看全部分类'"><i :style="{background:colors[i]}"></i>{{b.name.split(' / ')[0]}} <b>{{number(b.qty)}}</b></button></div>
+     </div>
+     <div v-else-if="d.stats.uncat" class="first-steps"><button class="link" @click="inventory('uncat')">整理 {{d.stats.uncat}} 条待归类元件 →</button></div>
+     <div v-else class="first-steps">粘贴表格、扫描标签或导入旧版库存包即可开始。<button class="link" @click="state.settingsTab='data';state.settingsOpen=true">数据管理 →</button></div>
     </div>
-    <template v-if="d">
-      <div class="workspace-metrics">
-        <div class="workspace-metric"><span>库存条目</span><strong>{{ d.stats.kinds }}</strong><small>{{ d.stats.subs }} 个子分类</small></div>
-        <div class="workspace-metric"><span>库存总数量</span><strong>{{ d.stats.qty }}</strong><small>件</small></div>
-        <div class="workspace-metric workspace-metric-attention" role="button" tabindex="0" style="cursor:pointer" @click="go('lowstock')">
-          <span>低库存提醒</span><strong>{{ d.low_count }}</strong><small>点击查看</small>
-        </div>
-        <div class="workspace-metric" role="button" tabindex="0" style="cursor:pointer" @click="go('browse', { sub: '未分类' })">
-          <span>未分类</span><strong>{{ d.stats.uncat }}</strong><small>条待归类</small>
-        </div>
-      </div>
-      <div class="workspace-dashboard-grid">
-        <section class="workspace-panel workspace-inventory-panel">
-          <div class="workspace-panel-head"><div><h2>低库存</h2><p>数量低于阈值的元件</p></div></div>
-          <div class="workspace-inventory-table-wrap">
-            <table class="workspace-inventory-table">
-              <thead><tr><th>分类</th><th>名称 / 型号</th><th>品牌</th><th>数量</th><th>库位</th></tr></thead>
-              <tbody>
-                <tr v-for="it in d.low" :key="it.sub + it.key.join('|')" style="cursor:pointer" @click="go('browse', { sub: it.sub })">
-                  <td>{{ it.sub }}</td><td class="workspace-mpn">{{ it.name }}</td><td>{{ it.brand }}</td><td>{{ it.qty }}</td><td class="workspace-location">{{ it.location }}</td>
-                </tr>
-                <tr v-if="!d.low.length"><td colspan="5"><div class="workspace-empty">库存都很充足</div></td></tr>
-              </tbody>
-            </table>
-          </div>
-          <button class="workspace-panel-link" type="button" @click="go('browse', { sub: '' })">打开完整库存 <span>→</span></button>
-        </section>
-        <aside class="workspace-panel workspace-activity-panel">
-          <div class="workspace-panel-head"><div><h2>最近活动</h2><p>来自出入账本</p></div></div>
-          <div class="workspace-activity-list">
-            <div v-for="r in d.recent" :key="r.id" class="workspace-activity" :class="{ 'is-in': r.total_delta > 0, 'is-out': r.total_delta < 0 }">
-              <i></i><b>{{ r.action }} {{ signed(r.total_delta) }}<template v-if="r.status !== '正常'"> · {{ r.status }}</template></b>
-              <span>{{ time(r.time) }} · {{ r.reason || r.details.length + " 项" }}</span>
-            </div>
-            <div v-if="!d.recent.length" class="workspace-empty">暂无操作记录</div>
-          </div>
-          <button class="workspace-panel-link" type="button" @click="go('ledger')">查看出入账本 <span>→</span></button>
-        </aside>
-      </div>
-    </template>
-  </section>
+    <button class="friend-poster" :class="{unread}" @click="social">
+     <span><b>好友共享</b><small>{{tagline}}</small><span class="poster-cta">{{cta}} <span>↗</span></span></span>
+     <Chip/>
+    </button>
+    <div class="stock-queue">
+     <div class="queue-tabs" role="group" aria-label="库存视图">
+      <button v-for="(view,name) in views" :key="name" :aria-pressed="mode===name" :class="{picked:mode===name}" @click="select(name)">{{view.label}} <em>{{view.total(d)}}</em></button>
+      <button class="queue-more" :title="'展开' + views[mode].label" @click="views[mode].open">展开 <span>↗</span></button>
+     </div>
+     <Shelf short :size="8" :kind="mode"/>
+    </div>
+    <aside class="bench-agenda">
+     <section>
+      <div class="agenda-head"><h2>项目备料</h2><button class="link" @click="go('boms')">全部项目 →</button></div>
+      <div v-if="projectError" role="alert" class="notice bad">{{projectError}} <button class="link" @click="loadProjects">重试</button></div>
+      <p v-else-if="!projects" class="hint">正在核对项目用量…</p>
+      <button v-else class="kit-line" :aria-label="b.name" v-for="b of projects" :key="b.id" @click="openBom(b)">
+       <span><b>{{b.name}}</b><small :class="{warn:b.missing,good:b.missing===0}">{{b.missing===null?'待核对':b.missing?'缺 '+b.missing+' 行':'已齐料'}}</small></span>
+       <template v-if="b.missing !== null">
+        <span class="kit-meter"><i :style="{width:kitProgress(b)+'%'}"></i></span>
+        <span><small>{{b.held?"已预留 · ":""}}可做 <b>{{b.kits}} / {{b.copies}}</b> 套</small><small>齐料 {{b.count - b.missing}} / {{b.count}} 行</small></span>
+       </template>
+      </button>
+      <button class="kit-empty" v-if="!projectError && projects && !projects.length" @click="createBom"><svg class="ic"><use href="#i-plus"/></svg><span>新建项目<small>导入 BOM，按套数核对用量</small></span></button>
+     </section>
+     <button class="studio-line" @click="go('purchase')">
+      <svg class="ic"><use href="#i-cart"/></svg><span><b>PartsStudio 采购</b><small>{{state.cart.length?state.cart.length+' 行待采购':'配单、核价与收货'}}</small></span><span>→</span>
+     </button>
+     <div class="home-links">
+       <button @click="openMarket()"><svg class="ic"><use href="#i-ticket"/></svg>{{state.marketCount?state.marketCount+' 张相关券':'立创领券'}}</button>
+       <button @click="go('assistant')"><svg class="ic"><use href="#i-spark"/></svg>问 Codex 怎么买</button>
+     </div>
+     <section class="recent-log">
+      <div class="agenda-head"><h2>最近出入库</h2><button class="link" @click="go('ledger')">账本 →</button></div>
+      <button v-for="r of d.recent.slice(0,5)" :key="r.id" @click="state.recentOpen=true" :title="r.reason||r.action">
+       <span class="move-arrow" :class="{in:r.total_delta>0}">{{r.total_delta>0?'↙':r.total_delta<0?'↗':'·'}}</span>
+       <span><b>{{r.reason||r.action}}</b><small>{{stamp(r.time).slice(5)}} · {{r.status==='正常'?r.action:r.status}}</small></span>
+       <strong class="numeric" :class="{good:r.total_delta>0}">{{signed(r.total_delta)}}</strong>
+      </button>
+      <p v-if="!d.recent.length">首次入库后，在这里查看最近变动。</p>
+     </section>
+    </aside>
+   </div>
+  </template>
+  <p v-else class="blank">正在读取本机仓库…</p>
+ </section>
 </template>

@@ -13,6 +13,7 @@ import os
 import shutil
 
 DEFAULT_SETTINGS = {
+    "studio_dir": "",
     "data_dir": "",            # 空 = 使用程序默认 data/ 目录
     "theme": "light-blue",     # 界面色系
     "background": "",          # 背景图相对 data 的路径 (如 backgrounds/xxx.png)

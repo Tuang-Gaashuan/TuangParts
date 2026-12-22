@@ -17,7 +17,7 @@ watch(() => state.dataVersion, load, { immediate: true });
 <template>
   <Modal wide @close="emit('close')">
     <div class="settings-head">
-      <div><span class="kicker">Recent</span><h3>最近操作（可撤回）</h3></div>
+      <div><span class="kicker">出入账本</span><h3>最近操作（可撤回）</h3></div>
       <button class="icon-btn" type="button" aria-label="关闭" @click="emit('close')"><svg class="ic" aria-hidden="true"><use href="#i-x" /></svg></button>
     </div>
     <div class="settings-panes">

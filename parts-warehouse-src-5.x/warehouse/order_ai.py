@@ -256,10 +256,13 @@ def to_intake(items: list, results: list) -> list:
     """判定结果 → 入库预览条目（与 parse.finalize 同结构）。店铺/日期/订单号写进备注，不当品牌。"""
     out = []
     for it, v in zip(items, results):
+        import hashlib, json
+        material = [str(it.get(k) or "") for k in ("orderId","lineNo","title","sku")]
+        receipt_id = ("taobao-" + hashlib.sha256(json.dumps(material, ensure_ascii=False).encode()).hexdigest()) if it.get("orderId") else ""
         sub = v.get("subcat") or ""
         note = " ".join(x for x in ("淘宝", str(it.get("shop") or ""), str(it.get("date") or ""),
                                     f"#{it['orderId']}" if it.get("orderId") else "") if x)
-        out.append({"name": v.get("name", ""), "brand": "", "package": v.get("package", ""),
+        out.append({"receipt_id": receipt_id, "name": v.get("name", ""), "brand": "", "package": v.get("package", ""),
                     "qty": str(v.get("qty") or 1), "spec": v.get("spec", ""), "location": "",
                     "note": note, "raw": str(it.get("title") or ""),
                     "sub": sub if sub and config.primary_owner(sub) else UNCAT,

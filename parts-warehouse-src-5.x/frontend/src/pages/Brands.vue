@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from "vue";
 import { get, post, openPath } from "../api.js";
-import { state, go } from "../state.js";
+import { state, locate } from "../state.js";
 
 const brands = ref([]);
 const stats = ref({});
@@ -59,7 +59,7 @@ async function exportTo(path) {
         <table>
           <thead><tr><th>分类</th><th>子分类</th><th>名称/型号</th><th>封装</th><th>数量</th><th>库位</th><th>规格</th></tr></thead>
           <tbody>
-            <tr v-for="it in cur.items" :key="it.subcat + it.key.join('|')" style="cursor:pointer" @click="go('browse', { sub: it.subcat })">
+            <tr v-for="it in cur.items" :key="it.subcat + it.key.join('|')" style="cursor:pointer" @click="locate({sub:it.subcat,key:it.key})">
               <td>{{ it.owner }}</td><td>{{ it.subcat }}</td><td>{{ it.name }}</td><td>{{ it.package }}</td>
               <td class="ld-num">{{ it.qty }}</td><td>{{ it.location }}</td><td>{{ it.spec }}</td>
             </tr>

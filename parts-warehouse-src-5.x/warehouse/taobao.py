@@ -295,7 +295,7 @@ def parse_orders(text: str, limit: int = 30) -> list[dict]:
     """从「已买到的宝贝」页面文本里抽商品（一笔订单可能有多件宝贝，每件一条）。
 
     实测页面文本是**扁平的**：一笔订单挤在一行里，形如
-      2026-10-16订单号: 5127798816043000721小谷吖书店旺旺在线订单详情卖家已发货<标题>退款加入购物车￥14.60x1待取件…实付款￥14.60
+      2026-10-16订单号: 9000000000000000001样例书店旺旺在线订单详情卖家已发货<标题>退款加入购物车￥14.60x1待取件…实付款￥14.60
     多件宝贝时依次是 <标题1>…￥单价x数量<标题2>…￥单价x数量…实付款￥合计。
     所以按「订单号」切段，段内按价格块切件。limit 按订单数计。
 
@@ -341,7 +341,7 @@ def parse_orders(text: str, limit: int = 30) -> list[dict]:
             item_status = "退款成功" if REFUND_ITEM_RE.search(chunk) and len(matches) > 1 else status
             pack = pack_size(title)
             items.append({
-                "date": date, "orderId": order_id, "shop": shop,
+                "date": date, "orderId": order_id, "lineNo": len(items), "shop": shop,
                 "title": title, "price": mm.group(1),
                 "buy_qty": q, "pack": pack, "qty": str(max(1, min(q * pack, 9999))),
                 "status": item_status, "state": order_state(item_status),

@@ -92,13 +92,14 @@ def _scan_key(data_dir: str) -> tuple:
     """
     items = []
     for dirpath, _dirnames, filenames in os.walk(data_dir):
+        _dirnames[:]=[k for k in _dirnames if not k.startswith(".") and k not in ("backups","exports","BOM清单")]
         for fn in filenames:
             if not fn.lower().endswith(_XLSX_SUFFIX):
                 continue
             fp = os.path.join(dirpath, fn)
             try:
                 st = os.stat(fp)
-                items.append((os.path.relpath(fp, data_dir), st.st_mtime, st.st_size))
+                items.append((os.path.relpath(fp, data_dir), st.st_mtime_ns, st.st_size))
             except OSError:
                 continue
     return tuple(sorted(items))

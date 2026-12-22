@@ -1,212 +1,138 @@
-# TuangParts 5.0
+# TuangParts 5.2.4
 
-本地电子元器件库存工具：分类库存、入库（文本 / Excel / 淘宝已买订单，规则或 AI 解析）、BOM 匹配出库、
-出入账本（整笔 / 部分撤回）、品牌库、低库存、淘宝采购。数据全部存在 `data/` 下的 Excel 里。
+Windows 版元件仓库和项目备料工具。基于用户提供的 5.0.0 源码，保留原有 Excel 仓库、Flask 接口、Vue 页面和 WebView2 入口，接入 4.0.2 的离线标签识别及旧包迁移能力。Windows 安装版沿用 5.0 安装标识和原目录。使用前请先关闭程序、备份原数据和设置。
 
-5.0 是按需求重写的版本：账本是唯一历史，所有写操作按元件身份（名称, 品牌, 封装, 规格）定位，不用行号；
-前端换成 Vue 3 + Vite；删掉了 Git/Gitee 同步和 OCR。
+[使用说明与操作示例](使用说明.html) · [好友服务部署与回退](deploy/README.md)
 
-```
-tuangparts/
-├── app.py            启动器：桌面窗口（默认，不开端口）/ --no-window 起 HTTP（调试、冒烟）
-├── bridge.py         进程内桥：web/index.html 内联进 WebView2，前端经 js_api 调同一张路由表
-├── server.py         create_app：单一写锁、异常统一转 {ok:false}、/ 与 /data/<rel>、注册蓝图
-├── api/              路由蓝图：browse items intake outbound ledger purchase system
-├── warehouse/        领域模块
-│   ├── util.py tables.py      单元格规整/数量/身份；表读写（原子写、空表删文件、统计缓存）
-│   ├── inventory.py           Op 事务：add/adjust/update/remove/move，失败整体回滚、成功记一条账本
-│   ├── ledger.py undo.py      只追加账本；按明细反向撤回（不冲掉之后的操作）
-│   ├── parse.py rules.py llm.py order_ai.py ai_fill.py   解析（规则/AI/Excel/订单）
-│   └── withdraw_match.py bom_lists.py brands.py taobao.py packfile.py settings.py updater.py migrate.py
-├── frontend/         Vue 源码（npm run build → ../web/index.html 单文件，已提交，运行/打包不需要 Node）
-├── web/index.html    构建产物
-├── tests/            python tests/run_all.py（全部用临时数据目录）
-├── smoke_test.py     HTTP 冒烟（对 --no-window + 临时数据目录）
-├── tuangparts.spec / tuangparts-one.spec   PyInstaller（onedir / onefile）
-└── installer/        Inno Setup 6 脚本与 build.py
-```
+## 5.2.4 联合查料
 
-## 外观：12 套组合 · 10 套字体 · 任意主体色
+双方用原来的共享站账号登录。可看数量并允许直接领用的好友，普通库存按分类合并在「元件库存」、工作台全部库存和全库搜索中。可按来源筛选，点击带好友名的行查看领用确认。共享箱和其他权限保持原有入口。自己的库存总数、预留、原表和出库仍独立。BOM 和补货建议在本机计算，好友数量只作提示。
 
-设置 → 界面设置：
+后台同步复用本次登录的连接。未变化的好友清单由服务端重新确认权限后复用，联网读取和仓库读写分开。允许离线的内容可在授权账号下只读查看 24 小时，撤权在重新联网刷新时生效。5.2.2 及更早清单没有分类，先按明确特征推断，无法确定的行留在「好友待分类」。双方都升级并联网刷新后采用原仓库分类。
 
-| 控件 | 说明 |
-|---|---|
-| **外观组合**（12 套） | 每张卡 = 底色系 × 主体色，一键成套。深色 5 套（仪器台·深 / 极夜·青 / 蓝图·蓝 / 暗夜·紫 / 琥珀·夜）、浅色 7 套（纸白·松绿 / 纸白·石墨 / 浅灰·靛 / 浅暖·珊瑚 / 墨绿·深松 / 暖橙·琥珀 / 柔紫·玫红） |
-| **明暗模式** | 浅色 / 深色 一键切换，主体色保持不变；从深色切回浅色会回到上次用的浅色底色系 |
-| **主体色（微调）** | 10 个预设 + 任意自定义色（取色器）。按亮度自动决定色块上的字是黑还是白，并派生 hover / 淡底 / 描边 |
-| **界面字体（正文，15 套）** | 系统默认 / 微软雅黑 / 雅黑 Light / 等线 / 黑体 / 宋体 / 楷体 / 仿宋 / 华文细黑 / 华文宋体 / 幼圆 / Segoe UI / Bahnschrift / Cascadia Code / Consolas |
-| **标题字体（12 套，独立于正文）** | 跟随主题 / **华文中宋** / 华文宋体 / 宋体 / 华文细黑 / 华文楷体 / 黑体 / 幼圆 / 隶书 / 华文琥珀 / Bahnschrift / 等宽 |
-| **线框粗细（3 档）** | 细 1px / **标准 1.5px（默认）** / 粗 2px。全站发丝线、卡片、表格、徽标统一走 `--hair` 变量 |
+「设置 → 外观」可选择 Noto Sans SC、Noto Serif SC 等本机字体，未安装时使用其他系统中文字体。客户端无需在线下载字体。
 
-标题字体只覆盖 `--font-display`（h1/h2/h3、读数、品牌名），不动正文——「华文中宋做大标题 + 雅黑做正文」可以同时成立。
-深色主题的文字与发丝线整体提亮了一档（`--text-2` 从 #98a3a8 到 #bcc6ca，`--line` 从 #242b30 到 #3a444b），
-暗色下不再发灰。
+## 主要流程
 
-## 分类（39 个）
+- **按项目取料**。单板用量与计划套数分开保存。先试算完整套数，再分配余量。库位独立、同规格可跨库位分配，允许项目预留、整单和部分领料、后续补领。冲突料阻止选用，替代须核对。
+- **收发库存**。支持文本、表格、自定义表头、图片、剪贴板和主动拍照。常备料领空仍能提醒。追加账本、关联操作、事务恢复和本机还原点覆盖库存、项目与收货状态。
+- **采购**。将缺料或补货条目加入当前仓库的采购清单。可逐行或批量匹配 PartsStudio 编码，检查起购量、倍数和参数，再生成工作台待确认方案。读取已保存的工作台清单后按实收分批入库。没有商城下单能力。
+- **好友共享**。新好友默认仅能看共享箱。可按人设置仅联系、仅共享箱、可查有无或可看数量，另可开通离线只读查看或直接领用。物料默认直接共享，如需归还再选「用完归还」。
 
-元件类 36 个 + **紧固件**（螺丝/螺母/垫片/铜柱…）、**焊接工具·耗材**（烙铁/焊锡/助焊剂/洗板水…）、
-**电机·驱动**（直流/步进/无刷/舵机/驱动板/编码器…）。三个新分类是按实际订单补的，图标与规则关键词一起加了。
+- **智能归类**。嘉立创表格、文本及工作台实收综合 C 编码、历史库存、商城别名和型号特征自动选类。证据冲突或数量异常保留待核。既有库存的批量归类支持整笔撤回。
+- **优惠与核价**。只读取公开品牌券。对已领且有效的券按分核算，每品牌一张，每单最多五张。提交前和收货批次均可检查降价风险。详见下文。
+- **只读助手**。Windows 版可以从「备料助手」连接本机 Codex，检测库存摘要并管理查询权限。独立服务部署见 [服务说明](deploy/README.md)。
 
-## 淘宝订单 → 库存（AI 判断 + 人工确认）
+## 用源码运行
 
-淘宝没有开放「读订单」的独立接口，但桌面版 CLI 的 `navigate(page="order")` + `read_page_content`
-能拿到「已买到的宝贝」整页文本，按订单号切段即可还原：日期 / 订单号 / 店铺 / 标题 / 实付 / 数量 / 物流状态。
+本次验证环境为 Windows x64、Python 3.12、Node.js 24 和 WebView2。Windows PowerShell 可在源码根目录依次运行下列命令。前端已编译到 web/index.html，直接使用时无需 Node.js。
 
-**入口**：「入库」页 → 「淘宝已买订单」→ 读取 → 勾选 → 识别。流程刻意做成两步：
+~~~powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements-lock.txt
+.venv/Scripts/python.exe app.py
+~~~
 
-1. **AI 先判**（`warehouse/order_ai.py`）：把标题+店铺+价格喂给已配置的模型，逐条返回
-   `{stock, cat_key, subcat, name, package, spec, qty, reason}` —— 该不该进仓库、归到哪个子分类、
-   型号怎么归一化。**生活用品（袜子、零食、枕头、非技术书）判为不入库。**
-   没配 AI 时退回规则预判（`rules.RuleParser` + 元件关键词），并在界面标注「规则预判」。
-2. **人工确认**：每行显示 AI 结论（入库/不入库 + 原因 + 归一化型号 + **落到哪个分类**），
-   勾选状态默认跟 AI 走，可逐个改；底部按钮显示拆分「入库 12 条（8 到分类 / 4 到未分类）」。
-   非有效订单（**交易关闭 / 已退款 / 未付款**）自动排到末尾、压暗划线、不可勾选，也不送 AI 判定。
+桌面程序默认在自身目录的 data 下读写。也可传入 --data-dir 指定独立仓库根目录。--no-window 为回环地址下的 HTTP 调试模式，仅供本机，默认尝试 5000。常规桌面模式使用进程内桥接。
 
-3. **直接落位**：AI 给出 `cat_key + subcat` 且都在分类表里的，直接写进
-   `<分类>/<子分类>.xlsx`；有分类没子分类、或子分类对不上的，进「未分类」等人工归类
-   （不往错误的子分类里塞）。整批一条账本，可在「最近操作」撤回。店铺 / 日期 / 订单号写进备注（不当品牌）。
+源码包未重复包含 OCR 的 ONNX 模型。可以从便携包 _internal/rapidocr/models 将三个 .onnx 文件复制到 .venv/Lib/site-packages/rapidocr/models，或在允许联网的构建环境执行模型初始化。Windows 便携及安装版已带三个文件。
 
-**数量识别**：只认价格块 `￥单价[￥原价]x数量` 里的 x（标题里的 X28S、M3x8 不再被当数量）；数字和下一件标题粘连时（`x328步进电机…`）用「实付款」反推切分；标题写明每件数量（`(5条)`、`【250颗】`、`10支装`）时入库数量 = 件数 × 每件数量，列表里显示「3件×5」。一笔订单多件宝贝各出一条。
+~~~powershell
+.venv/Scripts/python.exe -c "from rapidocr import RapidOCR; RapidOCR()"
+~~~
 
-实测 30 笔订单：规则预判 12 条建议入库（助焊剂/洗板水/端子被识别，袜子/午睡枕/吉他线/书判为不入库），
-导入 3 条后 `未分类/未分类.xlsx` 正常生成。
+## 好友服务
 
-## 更新与安装目录记忆
+好友版首次打开「登录 / 注册」时预填共享站地址。在服务地址或邀请码输入框粘贴完整邀请链接，设置账号和密码，点「注册并登录」。站主收到自动好友申请，点「通过」即可。在网页注册过的账号直接登录，已在同一站点注册且没有待处理申请的两人也可互换 12 位好友码。
 
-**安装目录记忆**：安装器启动时读 `HKCU\...\Uninstall\TuangParts\InstallLocation`
-（安静安装也会写这条），有就预填那个目录并提示「将就地升级，data 保留」；没有才落到默认的
-`%LOCALAPPDATA%\Programs\TuangParts`。
+旧版「仅本机」账号可打开「好友共享 → 用邀请连接共享站」。新账号验证成功后才会切换。登录失败、取消或者切换前断网时仍可使用本机账号。两个仓库独立，退出后在「仅本机」登录原账号可以继续使用原库存。
 
-**原地更新**（设置 → 关于 → 软件更新 → 「选择新版本文件…」）：
+好友版可选配置为程序根目录的 friends-site.txt，文件中只允许一个 HTTPS 根地址，不含邀请、口令、凭据或业务数据。目录版执行 installer/prepare.py 后、installer/build.py 前写入该文件，安装器会校验并收录。它只是登录表单的候选地址，用户上次连接的地址和本机正式配对均有优先权。跨设备注册须使用共享站邀请。通用源码包不带地址。
 
-| 形态 | 你选的文件 | 行为 |
-|---|---|---|
-| 便携版 | 新版 `TuangParts.exe` | 等本进程退出 → 覆盖自身（旧文件留 `.old` 备份）→ 写入 `.updated` 标记 → 程序退出 |
-| 安装版 | 新版 `TuangParts-*-Setup.exe` | 等本进程退出 → 静默 `setup /S /D=<当前目录>` 覆盖 → 程序退出 |
+~~~powershell
+.venv/Scripts/python.exe app.py --friends-window
+~~~
 
-替换完成后**手动重新打开**即可（不做自动重启：从无控制台的助手进程拉起 WebView 窗口会卡住，
-两种方式都实测过；宁可让你点一下，也不留半死进程）。源码运行模式不支持自更新。
+命令行模式也可独立运行。下面依次为本机 HTTPS 测试和指定私网网卡的示例。第二条命令中的地址要改为主机实际拥有的地址。
 
-## 淘宝采购（接 taobao-native）
+~~~powershell
+.venv/Scripts/python.exe app.py --hub --tls-local --directory friends-data
+.venv/Scripts/python.exe app.py --hub --lan --address 192.168.1.25 --port 17870 --directory friends-data
+~~~
 
-侧栏「淘宝采购」页。低库存页「全部加入采购」、出库页「缺料加入采购」会把元件加进这里，也可以手动「加一项」。
+常开主机单独运行好友服务时，服务端只依赖 community 包、Flask、cryptography、uvicorn 与 waitress 及其依赖。可在仓库根目录执行 python -m community.service 并传入相同参数。命令行无 TLS 选项时仅监听本机。图形面板退出后服务停止。不要把端口映射到公网。
 
-流程：
+- 账号密码用 Werkzeug 的 scrypt 保存散列。普通会话有效期 12 小时。共享站登录和注册默认勾选保持登录 30 天，站主与好友均可取消。Windows 使用当前用户的 DPAPI 保护登录记录，绑定程序目录、数据目录、站点和账号。手机网页使用 Secure、HttpOnly、SameSite=Strict 的主机专属 Cookie，未勾选时刷新即需重新登录。主动退出会移除相应登录，软件不保存账号密码。本机离线口令与账号密码分别设置。
+- 私网服务使用本机证书，邀请带证书指纹。把完整邀请只交给认识的人。证书有变化时需核实后重新取得邀请。服务端数据库及私钥必须由服务管理者妥善保管。
+- 普通库存需要明确授权。只提供已归类、扣除项目预留后有余量的物料，按型号、品牌、封装和规格跨库位合并。不提供库位、备注、采购价、账本、BOM 及个人 Excel。字段长度上限依次为 150、80、80、200 字符，超长行跳过并提示。服务端最多接收 3 万种，且请求不超过 24 MiB。
+- 开启私有同步时，云端保存合并后的可用数量，只按授权范围提供查询。已配对的电脑可在开户前同步，开通后由站主接管。未启用私有同步且只授权查有无时，服务器仅保留有货信息。关闭私有同步后仍有普通库存授权的，会按现有权限继续同步。若想撤下清单，还需撤销全部普通库存授权。
+- 直接领用默认关闭。只开放共享箱时，允许免审批取箱内物料。普通库存免审批还须「可看数量」。服务在线时，好友领用立即扣减云端可用量并产生提醒，原仓库重连后按回执只扣一次。遇到预留或实际库存冲突，相关型号暂停共享，核对后刷新。未授予直接领用时，普通库存申请仍需本人确认。
+- 离线查看为每位好友独立的额外授权。Windows 使用系统用户级 DPAPI 保护本机副本，非 Windows 开发环境仅做受限权限文件存储。有效期从最近成功刷新起算。撤权即时影响服务端的新访问，已离线的副本在再次连上服务刷新或到期后停止显示。已复制出的内容无法远程删除。
+- 密码不加密原始库存表，具备相应 Windows 文件权限的人仍能读取 Excel。个人账号仓库保存在 data/.accounts 下。本地好友数据库在 data/.friends，独立服务在 friends-data。仓库根目录可自定义。账号不是跨设备库存同步。
 
-1. 页面列出要买的元件（型号 / 封装或子分类 / 数量）；
-2. 点某一行的「搜索」→ 应用调用本机 `taobao-native` CLI，在**淘宝桌面版**里打开同款搜索，并读回标题 / 价格 / 销量；
-3. 核对规格后在客户端里下单（应用不代付、不自动加购）；
-4. 「导出采购清单」写出 `data/采购清单/采购清单-<时间>.txt`（每项附淘宝搜索链接）+ 同名 `.json`。
+## PartsStudio
 
-实现：`warehouse/taobao.py` 用 `--request req.json -o result.json` 调 CLI（绕开 Windows `.cmd` 对中文/JSON 引号的破坏），
-`navigate_to_url` 打开搜索页、`read_page_content` 读回文本、再按行结构抽成候选。
-**需要**：淘宝桌面版 + `taobao-native`（装好后 `%APPDATA%\taobao\install-location.txt` 里有路径）。
-没有也能用——只导出清单，搜索按钮会提示未连接。
+已对接随包工作台接口，验证版本为 2.7.0-beta.1。打开采购页，选择含 launcher.mjs、runtime/node.exe 以及 skills/parts-workbench-shopping/scripts/call.mjs 的可信本机安装目录。优先使用设置中的 studio_dir，其次是环境变量 PARTS_STUDIO_HOME，再其次是主程序同目录的 parts-studio.txt（UTF-8，单行安装目录）。通用包不包含个人路径与访问凭据。
 
-实现要点：主体色不写死在 CSS 里，而是 `applyAccent()` 按 hex 计算
-`--accent / --accent-2 / --accent-soft / --accent-line / --on-accent` 五个变量，内联写到 `<body>`，
-优先级高于任何主题块，所以**任意主题 + 任意颜色**都能正确组合；旧设置里的 `microsoft`/`mono` 字体会自动映射到新值。
+查询只读取本机工作台。提交时先校验编码、需求与预审摘要，建立新项目，按工作台任务协议预览并提出待确认方案。正式应用由用户在工作台完成。收货按项目、明细编号、工作台版本、收货表、已收数及本次请求号核对。重复或过期的表单要重新读取。不要在多台独立仓库中重复登记同一批实物。
 
-持久化字段：`theme`（底色系）、`accent`（主体色 hex，空 = 跟随主题）、`font_family`（字体 id）。
+## 降价和用券
 
-## 跑起来
+单批试算按商品编码合并需求，检查最低量、倍数、历史库存和报价日期。每档采用工作台已经折算的单价，计算行小计后按分四舍五入。输入手填金额时使用实际行小计。默认按 1%、3%、5%、10% 及自定义降幅，对未填行重新计价、判定品牌与类目、选券和核算邮费金额条件。按同一品牌降价可能失券，也可能改用优惠较少的已领券。跟踪失券差额、实付变化和补量代价。
 
-```powershell
-# 首次：建虚拟环境装依赖（Python 3.12）；改前端还需 Node：cd frontend; npm ci; npm run build
-py -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
+首次使用，在 Chrome 或 Edge 的扩展管理页开启开发者模式，加载已解压的 `cart-extension`，刷新立创购物车。打开「核对商城折后价」，在商城只勾选同批商品并点击一次扩展，切回桌面核价窗口后自动试算。旧版浏览器页面或自定义下载目录可手动选择 `TuangParts/cart-v1.json`。文件仅含商品编码、实购量、行价和整批校验信息，十分钟内有效。使用后可删除。
 
-# 开发运行（窗口；不监听任何端口）
-.\.venv\Scripts\python.exe app.py
+扩展不读取账号凭据，不代领券、改量或下单。每行核对折后券前小计，已用券、缺行、数量不符或总额对不上时停止。手填、CSV、TSV、XLSX 导入仍可用，自动读取不会覆盖手动编辑。补量建议基于实际小计与历史阶梯预估，按新数量复核需在商城自行调整，再点击扩展。按实际收银台确认优惠、运费和应付金额。
 
-# 只起服务（调试网页；--data-dir 指向临时目录，别拿真实数据试）
-.\.venv\Scripts\python.exe app.py --no-window --port 5099 --data-dir $env:TEMP\tp-dev
+活动来源是立创商城公开领券中心，不会发送库存、料号、账号或采购单。可选按需求提醒或增加低门槛券汇总，开启后在桌面应用运行期间约 6 小时刷新一次，过期或超过 24 小时的快照不抵扣。未接入账户级实时结算、自动领券或下单。
 
-# 测试（不用起服务）与冒烟（服务需已启动）
-.\.venv\Scripts\python.exe tests\run_all.py
-.\.venv\Scripts\python.exe smoke_test.py http://127.0.0.1:5099
+## Codex 与本机查询
 
-# 改前端：
-cd frontend; npm ci; npm run dev     # 开发服务器，/api 代理到 127.0.0.1:5000
-npm run build                        # 产出 ../web/index.html（提交它）
+标准输入输出通过 TuangParts-MCP.exe --mcp 运行，使用 JSON-RPC。使用源码时为 python app.py --mcp。首次连接只添加独立的 mcp_servers.tuangparts 条目。权限绑定当前系统用户、安装目录和原仓库。每次查询重新检查授权，关闭接口后不可继续读取。查询库位和在线查看好友是单独选项。其他独立账号不会切换本机接口的查询仓库。
 
-# 真实窗口验收（临时数据；确认 0 个监听端口 + 页面经桥读到数据）
-.\.venv\Scripts\python.exe ..\_workshop\tools\desktop_check.py
-```
+| 工具 | 用途 |
+| --- | --- |
+| inventory_summary、search_inventory | 总量、预留、可用、按词和参数查询 |
+| list_boms、check_bom、check_requirements | 项目和临时用料核对、缺口与替代候选 |
+| purchase_needs、procurement_brief | 按来源盘点采购和补货，不合并重复需求 |
+| coupon_opportunities、find_components | 公开券、持券标记与本机工作台商品 |
+| estimate_order、check_checkout | 单批估算、券前实价核对及失券情景分析 |
+| search_friends | 站主保持登录并另行授权后，在线检索当前可见的好友物料 |
 
-## 打包：两种形式
+check_checkout 的 items 为单批 code、qty 需求行，省略时读取本机采购清单。observed 为可选的 code、qty、amountCents 和 excluded，qty 此处是实际配单件数，amountCents 是折后用券前整行小计，单位分。dropPercent 为 1 到 90 的整数，仅影响没有提供实测价格的行。所有查询只读，不代替本人确认。库存查询结果会提供给调用它的 AI 对话。
 
-```powershell
-# A) 便携单文件（推荐日常用）：一个 exe，双击即跑，不落地 _internal
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --distpath dist-one --workpath build-one tuangparts-one.spec
-#    产物：dist-one/TuangParts.exe（约 15 MB）
+## 数据持久化
 
-# B) 安装包（要开始菜单/桌面快捷方式/卸载项时用）
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm tuangparts.spec   # onedir，约 28 MB
-.\.venv\Scripts\python.exe installer\build.py                            # 需本机装 Inno Setup 6；约 14 MB 的 setup.exe
-#    回归（只装到 %TEMP%，会备份/还原旧登记与快捷方式）：powershell -File ..\_workshop\tools\test_inno.ps1
-```
+- warehouse/tables.py 使用每子分类一张 Excel。物料身份由名称、品牌、封装、规格和具体库位组成。正式表中零库存行移除，常备料阈值单独存储。
+- warehouse/transaction.py 对同一仓库使用 SQLite 文件锁。在事务中先写恢复 ZIP，再提交 Excel、工作状态和账本。异常退出后，下次访问该仓库时检查恢复标记。Excel 被外部软件锁定时，关闭占用窗口后再试。
+- warehouse/workspace.py 保存项目预留、待补领、采购清单、实收数量和共享箱待同步状态。重试使用原始编号以避免重复扣减。清理业务数据会保留必要的共享版本和回执，跨越好友交接的旧还原点禁止直接覆盖当前库存。
+- warehouse/packfile.py 的 ZIP 包只用于库存、未分类及 BOM 迁移。导入按预览摘要校验，同库位同身份覆盖，清单 ID 去重。包不含账号、借还、收货和账本。
+- warehouse/restore.py 在 backups/还原点 下存放当前仓库的业务文件，验证摘要、文件范围和预留约束。还原前另存当前状态，写回失败时回滚。还原不会同步回滚远端借还和外部采购项目。
+- 完整备份要关闭软件后另存 data、自定义仓库根和服务端 friends-data，保留隐藏文件。不要分发已运行的个人程序目录。旧版 Git 事件同步未移植。
 
-| | 便携单文件 | 安装包 |
-|---|---|---|
-| 形态 | **一个 `TuangParts.exe`** | `TuangParts-5.0.0-Setup.exe` |
-| 安装 | 不用装，双击就跑 | 向导安装到 `%LOCALAPPDATA%\Programs\TuangParts` |
-| 数据 | 就在 exe **旁边**的 `data\`（拷走文件夹即搬家） | 装到同目录的 `data\` |
-| 体积 | 15 MB | 安装包 14.8 MB → 展开 28 MB |
-| 启动 | 冷启动约 **1.7–2.2 秒**（每次解包到 `%TEMP%\_MEIxxxx`） | 约 1 秒（不需要解包） |
-| 快捷方式/卸载 | 无（自己拖个快捷方式） | 开始菜单 + 桌面 + 卸载项 |
+## 构建与验证
 
-> 本质仍是 Python（PyInstaller 引导器 + 内嵌解释器），只是把 `_internal` 从目录换成了"运行时解包"。
-> 想彻底摆脱 Python 只能重写成别的语言，代价是重做 Excel/BOM/账本那套逻辑。
+修改 Vue 页面后重新执行前端构建。打包前完成上面的 OCR 模型准备。构建使用干净的虚拟环境，避免将个人配置混入发布目录。
 
-安装包结构：`setup.exe = 安装器 + payload.zip + 16 字节尾标`；
-运行时从自身尾部取出 zip 解包，**不依赖 7-Zip / NSIS / 联网**。
+~~~powershell
+Set-Location frontend
+npm ci
+npm run build:all
+Set-Location ..
+.venv/Scripts/python.exe tests/run_all.py
+.venv/Scripts/python.exe tests/http_smoke.py
+.venv/Scripts/python.exe tests/two_clients.py
+.venv/Scripts/python.exe app.py --self-test
+.venv/Scripts/python.exe -m PyInstaller --noconfirm tuangparts.spec
+.venv/Scripts/python.exe installer/build.py
+~~~
 
-## 安装 / 卸载行为
+tests/run_all.py 与 tests/http_smoke.py 使用独立临时仓库。tests/two_clients.py 启动回环 HTTPS 和两个临时客户端进程，也可在命令末尾传入已构建的 TuangParts.exe 绝对路径。--self-test 会创建两个隐藏桌面窗口并验证注册和服务启停。测试不需要个人采购项目。
 
-| 项 | 行为 |
-|---|---|
-| 安装位置 | 默认 `%LOCALAPPDATA%\Programs\TuangParts`（**不需要管理员**，因为程序要往自己目录写 data） |
-| 快捷方式 | 开始菜单 + 可选桌面（指向 `TuangParts.exe`，工作目录即安装目录） |
-| 升级 | 覆盖程序文件；`data\` 里已存在的文件**不覆盖**，`settings.json` 先备份后还原 |
-| 卸载登记 | `HKCU\...\Uninstall\TuangParts`（名称/版本/图标/卸载串/大小），Windows「应用」里可见 |
-| 卸载 | 可选保留 `data`（库存与账本）；保留时只删程序文件 |
-| 静默 | `setup.exe /S /D=D:\path` 只解包（不建快捷方式、不写注册表），用于自动化 |
+目录版在 dist/TuangParts，含主程序、TuangParts-MCP.exe、「启动好友服务.exe」和 cart-extension。要附带帮助、示例和许可，可在运行 installer/build.py 前执行 `.venv/Scripts/python.exe installer/prepare.py`。安装器使用 Inno Setup 6，仅收录程序、运行库、扩展和列出的文档样例。请在干净的目录操作。安装器不注册常驻 Windows 服务。
 
-## 与 4.x 的差异
+浏览器回归可通过 tests/inventory_ui.py、tests/portal_ui.py、tests/login_ui.py、tests/cart_focus.py 和 `node tests/cart_extension.cjs` 运行。使用本机独立的 Playwright 安装，可用 PLAYWRIGHT_MODULE 指定模块路径、CHROME_BIN 指定桌面测试浏览器、TP_CHROMIUM 指定支持扩展的 Chromium。扩展测试使用临时配置与合成页面。
 
-| | 4.x | 5.0 |
-|---|---|---|
-| 历史 / 撤回 | 快照、undo_log、账本三套并存，互相冲突 | 只有账本；撤回按明细反向做，撤回本身也记一条 |
-| 定位 | 按行号，表一变就可能改错行 | 按身份 (名称, 品牌, 封装, 规格) |
-| 写入 | 多表写到一半出错会留半截 | Op：任一张表写失败就把已写的表回滚，不记账本 |
-| 入库 | 文本 / Excel / OCR / 订单 各一个入口 | 一个「入库」页：文本 / Excel / 淘宝订单 × 规则 / AI，一次提交一条账本 |
-| 前端 | 3852 行 app.js | Vue 3 + Vite，组件化，构建成单文件 |
-| 去掉 | — | Git/Gitee 同步、OCR/摄像头 |
+## 版本和许可
 
-旧账本记录照常显示但不能撤回；旧的撤回日志第一次打开时打包到 `data/backups/legacy-*.zip` 后删除。
-
-## 接口一览（子分类名一律放 query/body，名字里可能有 "/"）
-
-```
-浏览     GET /api/categories · /api/table?sub= · /api/search?q= · /api/lowstock · /api/dashboard
-元件     POST /api/items/add|update|delete|move · /api/stock {direction, lines:[{sub,key,qty}]} · /api/table/merge-duplicates|delete
-入库     POST /api/intake/parse（JSON 文本/订单，multipart Excel）· /api/intake/commit · /api/ai/fill
-出库     POST /api/outbound/match · GET /api/boms · /api/boms/get · POST /api/boms/save|delete|prepare
-账本     GET /api/ledger?undoable=1&limit= · POST /api/ledger/undo {id, idx?} · /api/ledger/clear
-采购     GET /api/taobao/status · POST /api/taobao/open|search|orders · /api/purchase/export
-品牌     GET /api/brands · /api/brands/detail · POST /api/brands/catalog|export
-数据     GET /api/data/stat · POST /api/data/export|import|clear · /api/open
-系统     GET/POST /api/settings · /api/settings/background · /api/settings/ai/test · /api/settings/ai/ollama-models
-         GET /api/update · /api/update/latest · POST /api/update/apply · GET /api/health · /data/<rel>
-```
-
-失败一律返回 `200 + {ok:false, error}`。
-
-## 已知限制
-
-1. **不含 OCR / 同步**：图片里的文字先复制成文本再入库。
-2. **整表重写会丢 Excel 手工格式**：每次写入都用 openpyxl 重写整张表。文件被 Excel 打开时写入会失败并整体回滚，界面会提示。
-3. **合并重复后撤回只还原数量**，不会拆回两行。
-4. **数据包导入按快照合并**：同身份以包内那一行为准（重复导入无变化），整包一条账本，可撤回。
-5. **单实例未做**：重复双击会开多个窗口，写操作只有进程内锁。
+此版本基于 5.0 改造，安装器沿用原标识。独立的 5.1 测试版保持分离。保留 4.0.2 的 MIT 许可及作者署名，见 LICENSE-4.0.2。各依赖、原始代码和模型遵循对应许可，随包可用许可材料位于 _internal/licenses 及各组件目录。

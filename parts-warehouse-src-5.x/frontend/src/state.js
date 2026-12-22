@@ -2,11 +2,16 @@
 import { reactive } from "vue";
 
 export const state = reactive({
+  marketCount:0,marketNotice:null,marketJump:0,marketTab:"matches",
+  device: null, resuming:false, authOpen: false, authReturn: '', inbox: null, friendsTab: 'find', friendSource:"", profileBusy: false, cartReady: false, cartDirty: false, cartBusy: false, cartConflict:false, cartLabel:'',
+  session: "", user: null, authJoin: false, socialFailed:"", profileVersion: 0, cartVersion: 0,
+  sharedOffer: null, stockScope: "both",
+  friendsQuery: "", shareItem:null, borrowItem:null, bom:null, receipt:null, targetKey:null,
   page: "home",
-  sub: "",            // 浏览页当前打开的子分类
+  group: "", groupRoute:0, sub: "",            // 浏览页当前打开的子分类
   toast: null,        // {text, kind}
   recentOpen: false,
-  settingsOpen: false,
+  settingsTab:"path",settingsOpen: false,
   dataVersion: 0,     // 任何写操作成功后 +1，页面据此刷新
   lowCount: 0,
   settings: null,     // GET /api/settings 的结果（AI 段只有 api_key_set）
@@ -53,4 +58,42 @@ export function ask(text, { okText = "确定", danger = false } = {}) {
 export function answer(v) {
   state.confirm?.resolve(v);
   state.confirm = null;
+}
+
+export function setProfile(account = {}, dest = "home") {
+  if (state.confirm) answer(false);
+  clearTimeout(timer);
+  Object.assign(state, {session:account.session||"", user:account.user||null, page:dest,
+    profileVersion:state.profileVersion+1, authOpen:false, authJoin:false, socialFailed:"", authReturn:"", inbox:null, settings:null,
+    sharedOffer:null, stockScope:"both",
+    friendsQuery:"", friendsTab:"find", friendSource:"", shareItem:null, borrowItem:null, bom:null, receipt:null, targetKey:null, sub:"",
+    toast:null, recentOpen:false, settingsOpen:false, group:"",groupRoute:0,q:"", cart:[], cartVersion:0, cartReady:false,
+    cartBusy:false, cartDirty:false, cartConflict:false, cartLabel:"", lowCount:0});
+  changed();
+}
+export function needLogin(dest = "friends", join = false) {
+  if(state.resuming)return toast("正在连接共享站，请稍候");
+  state.authJoin = !!join && !state.user?.remote;
+  state.authOpen = true;
+  state.authReturn = dest;
+}
+export function findFriend(item, qty = 1) {
+  if (!state.user) {
+    // Guest drafts are never carried into another profile.
+    needLogin();
+    return;
+  }
+  go("friends", {friendSource:state.page,friendsTab:"find", friendsQuery:item.name || item.code || "",
+    borrowItem:{name:item.name,brand:item.brand,package:item.package,spec:item.spec,code:item.code,qty}});
+}
+export function inventory(group=""){
+  go("browse",{sub:"",group,groupRoute:state.groupRoute+1,targetKey:null});
+}
+export function locate(item) {
+  if (item.friend) return openShared(item);
+  go("browse", {sub:item.sub, targetKey:JSON.stringify(item.key)});
+}
+export function openShared(item, qty=1) {
+  if (!state.session || !item.friend) return;
+  state.sharedOffer={...item,initial:qty};
 }

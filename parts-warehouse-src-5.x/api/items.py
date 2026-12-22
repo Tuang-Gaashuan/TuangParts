@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""元件操作：每个请求 = 一个 Op = 一条账本。元件一律按 key（名称, 品牌, 封装, 规格）定位。"""
+"""元件操作：每个请求 = 一个 Op = 一条账本。元件一律按 key（名称, 品牌, 封装, 规格[, 库位]）定位。"""
 from flask import Blueprint
 
 from api import body, ctx, ok
 from warehouse.inventory import Op, OpError
-from warehouse.util import parse_qty
+from warehouse.util import parse_qty, units
 
 bp = Blueprint("items", __name__)
 
@@ -58,13 +58,15 @@ def move():
 def stock():
     """{direction: in|out, lines: [{sub, key, qty}], reason, source}；单条出入库和 BOM 批量出库共用。"""
     b = body()
+    if b.get("direction") not in ("in", "out"):
+        raise OpError("请选择入库或出库")
     out = b.get("direction") == "out"
-    lines = [ln for ln in b.get("lines") or [] if parse_qty(ln.get("qty")) > 0]
+    lines = b.get("lines") or []
     if not lines:
         raise OpError("没有要出入库的数量")
     op = Op(ctx().data_dir, "出库" if out else "入库", b.get("reason") or "", b.get("source") or "manual")
     for ln in lines:
-        q = parse_qty(ln.get("qty"))
+        q = units(ln.get("qty"))
         op.adjust(ln.get("sub", ""), ln.get("key") or [], -q if out else q)
     return _done(op)
 

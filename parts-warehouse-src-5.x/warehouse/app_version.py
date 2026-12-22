@@ -8,7 +8,7 @@ import re
 from urllib.request import Request, urlopen
 
 
-VERSION = "5.0.0"
+VERSION = "5.2.4"
 RELEASES_URL = "https://api.github.com/repos/Tuang-Gaashuan/TuangParts/releases/latest"
 
 

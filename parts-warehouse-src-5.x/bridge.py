@@ -40,12 +40,13 @@ class Bridge:
         self._app = flask_app
         self._data_dir = data_dir_fn  # 每次现取：设置里改了数据目录要立即生效
 
-    def request(self, method="GET", path="/", body=None, form=None):
+    def request(self, method="GET", path="/", body=None, form=None, session=None):
         method = str(method or "GET").upper()
         path = str(path or "")
         if not path.startswith("/api/"):
             return {"ok": False, "error": f"不支持的路径: {path}"}
-        kw: dict = {}
+        kw: dict = {"headers": {"X-TP-Session": str(session)}} if session else {}
+        kw["environ_overrides"] = {"tuangparts.desktop": True}
         if form:
             data: dict = {k: str(v) for k, v in (form.get("fields") or {}).items()}
             for f in form.get("files") or []:

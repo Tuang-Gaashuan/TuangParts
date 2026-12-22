@@ -29,3 +29,7 @@ def do_undo():
 def clear():
     bk = ledger.clear(ctx().data_dir)
     return ok(backup=bk, message="账本已清空" + (f"，备份在 {bk}" if bk else ""))
+
+@bp.post("/api/ledger/restore")
+def restore():
+    return ok(record=undo.restore(ctx().data_dir, body().get("id")))

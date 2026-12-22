@@ -1,15 +1,21 @@
 <script setup>
 // 元件表：每个改动立即提交一次（一条账本），按元件 key 定位，不用行号。
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, onActivated, ref, watch } from "vue";
 import { get, post } from "../api.js";
 import { state, toast, ask, changed } from "../state.js";
+import { available, pieces, shareStock } from "./stock.js";
+import Refill from "./Refill.vue";
 import Modal from "./Modal.vue";
 import CategoryPicker from "./CategoryPicker.vue";
+import AssignCategories from "./AssignCategories.vue";
 
 const props = defineProps({ sub: { type: String, required: true } });
 const UNCAT = "未分类";
 
 const data = ref(null);
+const loadError = ref("");
+const retry = ref(0);
+const refill=ref(null);
 const selected = ref(new Set());
 const draft = ref(null);          // 新增行
 const qtyDlg = ref(null);         // {it, direction, qty, reason}
@@ -18,22 +24,52 @@ const aiDlg = ref(null);          // {text, busy}
 const busy = ref(false);
 
 const id = (it) => JSON.stringify(it.key);
+const sort=ref(""),direction=ref(1),filter=ref("");
+const sorted=computed(()=>{
+ const text=filter.value.toLowerCase().trim();
+ const list=(data.value?.items||[]).filter(it=>!text||fields.value.some(f=>String(it[f.key]||"").toLowerCase().includes(text)));
+ const k=sort.value;
+ if(!k)return list;
+ return list.sort((a,b)=>{
+   if(k==="name"&&a.sort_value!=null&&b.sort_value!=null)return direction.value*(a.sort_value-b.sort_value);
+   if(k==="qty")return direction.value*(pieces(a)-pieces(b));
+   return direction.value*String(a[k]||"").localeCompare(String(b[k]||""),"zh-CN",{numeric:true,sensitivity:"base"});
+ });
+});
+function order(k){
+ direction.value=sort.value===k?-direction.value:1;
+ sort.value=k;
+}
+function focusRow(){
+ if(!state.targetKey||state.page!=="browse")return;
+ filter.value="";
+ nextTick(()=>document.querySelector(".focus-row")?.scrollIntoView({behavior:"instant",block:"center"}));
+}
+watch(()=>state.targetKey,focusRow);onActivated(focusRow);
+watch(filter,()=>selected.value=new Set());
 const fields = computed(() => data.value?.fields || []);
 const hasDup = computed(() => data.value?.items.some((it) => it.dup));
 const editable = (f) => !(f.key === "subcat" && props.sub !== UNCAT);
-const allChecked = computed(() => data.value?.items.length && data.value.items.every((it) => selected.value.has(id(it))));
+const allChecked = computed(() => sorted.value.length && sorted.value.every((it) => selected.value.has(id(it))));
 const chosen = () => data.value.items.filter((it) => selected.value.has(id(it)));
 
-async function load() {
+// 每张表独立挂载。同一张表连续刷新时，只接受最后一次请求。
+watch([() => props.sub, () => state.dataVersion, retry], async ([sub], _, onCleanup) => {
+  let current = true;
+  onCleanup(() => { current = false; });
   try {
-    data.value = await get("/api/table", { sub: props.sub });
-  } catch {
-    data.value = { fields: [], items: [], total_qty: 0 };
+    const result = await get("/api/table", { sub }, { quiet: true });
+    if (!current) return;
+    if (result.sub !== sub) throw new Error("分类已改变，请重新读取");
+    data.value = result;
+    loadError.value = "";
+    const keep = new Set(result.items.filter(it => !it.dup).map(id));
+    selected.value = new Set([...selected.value].filter(k => keep.has(k)));
+    focusRow();
+  } catch (e) {
+    if (current) loadError.value = e.message || "暂时无法读取库存";
   }
-  const keep = new Set(data.value.items.map(id));
-  selected.value = new Set([...selected.value].filter((k) => keep.has(k)));
-}
-watch(() => [props.sub, state.dataVersion], load, { immediate: true });
+}, { immediate: true });
 
 // 一次写操作：成功后刷新所有页面；失败的提示 api.js 已弹出
 async function run(path, body, done) {
@@ -76,6 +112,7 @@ async function step(it, delta) {
 }
 
 async function submitQty() {
+  if (busy.value || !qtyDlg.value) return;
   const d = qtyDlg.value;
   try {
     await run("/api/stock", { direction: d.direction, lines: [{ sub: props.sub, key: d.it.key, qty: d.qty }], reason: d.reason },
@@ -88,6 +125,7 @@ function newRow(prefill = {}) {
   draft.value = Object.fromEntries(fields.value.map((f) => [f.key, prefill[f.key] ?? (f.key === "subcat" && props.sub !== UNCAT ? props.sub : "")]));
 }
 async function saveDraft() {
+  if (busy.value || !draft.value) return;
   try {
     await run("/api/items/add", { sub: props.sub, item: draft.value }, `已新增「${draft.value.name}」`);
     draft.value = null;
@@ -112,7 +150,7 @@ function toggle(it) {
   selected.value = s;
 }
 function toggleAll() {
-  selected.value = allChecked.value ? new Set() : new Set(data.value.items.map(id));
+  selected.value = allChecked.value ? new Set() : new Set(sorted.value.map(id));
 }
 
 async function removeSelected() {
@@ -128,6 +166,7 @@ async function moveSelected() {
   const dst = moveDlg.value.dst;
   if (!dst) return toast("先选目标子分类");
   const items = chosen();
+  if (dst===props.sub) return toast("请选择其他子分类","error");
   try {
     await run("/api/items/move", { src: props.sub, keys: items.map((it) => it.key), dst }, `已把 ${items.length} 个元件移到「${dst}」`);
     moveDlg.value = null;
@@ -136,6 +175,7 @@ async function moveSelected() {
 }
 
 async function mergeDup() {
+  if(!await ask("合并同一库位的重复行？数量相加，备注合并。建议先导出数据包保留原表。"))return;
   try { await run("/api/table/merge-duplicates", { sub: props.sub }, (r) => `已合并 ${r.merged} 行重复`); } catch { /* 已提示 */ }
 }
 
@@ -146,27 +186,35 @@ async function clearTable() {
 </script>
 
 <template>
-  <div v-if="data">
+  <div v-if="loadError" class="notice bad" role="alert">
+    读取「{{ sub }}」失败，{{ loadError }}
+    <button class="link" @click="retry++">重试</button>
+  </div>
+  <div v-else-if="!data" class="blank" role="status">正在读取「{{ sub }}」…</div>
+  <div v-else>
     <div class="item-toolbar">
-      <span class="count-badge">{{ data.items.length }} 种 · 共 {{ data.total_qty }} 件</span>
+      <span class="count-badge">{{ data.items.length }} 条 · 共 {{ data.total_qty }} 件</span>
+      <input type="search" v-model="filter" placeholder="筛选本表" aria-label="筛选本表" style="width:145px">
       <button class="btn btn-blue btn-sm" type="button" :disabled="!!draft" @click="newRow()"><svg class="ic" aria-hidden="true"><use href="#i-plus" /></svg> 新增</button>
       <button class="btn btn-ghost btn-sm" type="button" @click="aiDlg = { text: '', busy: false }"><svg class="ic" aria-hidden="true"><use href="#i-spark" /></svg> AI 填入</button>
+      <AssignCategories v-if="sub===UNCAT&&data.items.length"/>
       <template v-if="selected.size">
-        <span class="item-toolbar-sep">已选 {{ selected.size }}</span>
+        <span class="selected-count" role="status">已选 {{ selected.size }}</span>
         <button class="btn btn-ghost btn-sm" type="button" @click="moveDlg = { dst: '' }"><svg class="ic" aria-hidden="true"><use href="#i-folder" /></svg> {{ sub === UNCAT ? "归类到…" : "移动到…" }}</button>
         <button class="btn btn-danger btn-sm" type="button" @click="removeSelected"><svg class="ic" aria-hidden="true"><use href="#i-trash" /></svg> 删除</button>
       </template>
       <span class="item-toolbar-gap"></span>
-      <button v-if="hasDup" class="btn btn-orange btn-sm" type="button" title="同名称、品牌、封装、规格的行合并为一行，数量相加；撤回只还原数量，不拆回两行" @click="mergeDup"><svg class="ic" aria-hidden="true"><use href="#i-merge" /></svg> 合并重复</button>
-      <button v-if="data.items.length" class="btn btn-ghost btn-sm" type="button" @click="clearTable">清空表</button>
+      <button v-if="hasDup" class="btn btn-orange btn-sm" type="button" title="同库位的同名同规格行合并为一行，数量相加；撤回只还原数量，不拆回两行" @click="mergeDup"><svg class="ic" aria-hidden="true"><use href="#i-merge" /></svg> 合并重复</button>
+      <button v-if="data.items.length&&!filter" class="btn btn-ghost btn-sm" type="button" @click="clearTable">清空表</button>
     </div>
 
     <div class="table-wrap">
       <table class="item-table">
         <thead>
           <tr>
-            <th class="col-cb"><input type="checkbox" :checked="allChecked" aria-label="全选" @change="toggleAll"></th>
-            <th v-for="f in fields" :key="f.key">{{ f.label }}</th>
+            <th class="col-cb"><input type="checkbox" :disabled="hasDup" :checked="allChecked" aria-label="全选" @change="toggleAll"></th>
+            <th v-for="f in fields" :key="f.key" :aria-sort="sort!==f.key?'none':direction>0?'ascending':'descending'"><button :title="f.key==='name'?'按工程数值或型号排序':'排序'" @click="order(f.key)">{{ f.label }} {{sort===f.key?(direction>0?'↑':'↓'):'↕'}}</button></th>
+            <th v-if="sub!==UNCAT">提醒 / 共享箱</th>
           </tr>
         </thead>
         <tbody>
@@ -179,28 +227,32 @@ async function clearTable() {
               <input v-model="draft[f.key]" class="cell-input cell-input-new" :disabled="!editable(f)" :placeholder="f.label" :aria-label="f.label" @keydown.enter="saveDraft">
             </td>
           </tr>
-          <tr v-for="it in data.items" :key="id(it)" :class="{ 'row-dup': it.dup }">
-            <td class="col-cb"><input type="checkbox" :checked="selected.has(id(it))" aria-label="选中" @change="toggle(it)"></td>
+          <tr v-for="(it,index) in sorted" :key="id(it)+(it.dup?index:'')" :class="{ 'row-dup': it.dup,'focus-row':id(it)===state.targetKey }">
+            <td class="col-cb"><input type="checkbox" :disabled="it.dup" :checked="selected.has(id(it))" aria-label="选中" @change="toggle(it)"></td>
             <td v-for="f in fields" :key="f.key" :class="{ 'qty-cell': f.key === 'qty' }">
               <template v-if="f.key === 'qty'">
-                <button class="qty-step" type="button" :disabled="busy" aria-label="减一" @click="step(it, -1)">−</button>
-                <button class="qty-val" type="button" title="出入库指定数量" @click="qtyDlg = { it, direction: 'out', qty: 1, reason: '' }">{{ it.qty }}</button>
-                <button class="qty-step" type="button" :disabled="busy" aria-label="加一" @click="step(it, 1)">+</button>
+                <button class="qty-step" type="button" :disabled="busy||!available(it)||it.dup" aria-label="减一" @click="step(it, -1)">−</button>
+                <button class="qty-val" :disabled="it.dup" type="button" title="出入库指定数量" @click="qtyDlg = { it, direction: 'out', qty: 1, reason: '' }">{{ it.qty }}</button>
+                <button class="qty-step" type="button" :disabled="busy||it.dup" aria-label="加一" @click="step(it, 1)">+</button>
+                <small v-if="it.held" class="warn">预留 {{it.held}} · 可用 {{available(it)}}</small>
               </template>
-              <input v-else-if="editable(f)" class="cell-input" :value="it[f.key]" :size="Math.max(4, String(it[f.key] || '').length + 1)"
-                     :aria-label="f.label" @change="edit(it, f, $event)" @keydown.enter="$event.target.blur()">
+              <input v-else-if="editable(f)" class="cell-input" :disabled="it.dup" :value="it[f.key]" :size="Math.max(4, String(it[f.key] || '').length + 1)"
+                     :aria-label="f.label" :title="it[f.key]||f.label" @change="edit(it, f, $event)" @keydown.enter="$event.target.blur()">
               <span v-else class="cell-ro">{{ it[f.key] }}</span>
             </td>
+            <td v-if="sub!==UNCAT"><div class="actions nowrap"><button class="link" :disabled="it.dup" @click="refill=it">{{it.floor?'常备 '+it.floor:'设常备'}}</button><button class="link" :disabled="it.dup||!available(it)" @click="shareStock(it)">转入</button></div></td>
           </tr>
-          <tr v-if="!data.items.length && !draft"><td :colspan="fields.length + 1"><div class="empty-hint">这张表还没有元件。点「新增」或去「入库」页批量导入。</div></td></tr>
+          <tr v-if="filter&&!sorted.length"><td :colspan="fields.length+2" class="ld-empty">没有符合条件的元件</td></tr>
+          <tr v-else-if="!data.items.length && !draft"><td :colspan="fields.length + 2"><div class="empty-hint">这张表还没有元件。点「新增」或去「入库」页批量导入。</div></td></tr>
         </tbody>
       </table>
     </div>
-    <p v-if="hasDup" class="hint dup-hint">标黄的行是重复元件（名称、品牌、封装、规格都一样）。</p>
+    <p v-if="hasDup" class="hint dup-hint">标黄的行是重复元件（名称、品牌、封装、规格和库位都一样）。</p>
 
+    <Refill v-if="refill" :item="refill" @close="refill=null"/>
     <Modal v-if="qtyDlg" @close="qtyDlg = null">
       <h3>「{{ qtyDlg.it.name }}」出入库</h3>
-      <p class="hint">当前库存 {{ qtyDlg.it.qty }}</p>
+      <p class="hint">当前库存 {{ qtyDlg.it.qty }} · 预留 {{qtyDlg.it.held||0}}</p>
       <div class="mode-seg">
         <button type="button" :class="{ active: qtyDlg.direction === 'out' }" @click="qtyDlg.direction = 'out'">出库</button>
         <button type="button" :class="{ active: qtyDlg.direction === 'in' }" @click="qtyDlg.direction = 'in'">入库</button>
@@ -216,7 +268,7 @@ async function clearTable() {
     <Modal v-if="moveDlg" @close="moveDlg = null">
       <h3>{{ sub === UNCAT ? "归类" : "移动" }} {{ selected.size }} 个元件</h3>
       <p class="hint">目标表里已有同一元件时数量相加。</p>
-      <div class="input-field"><label>目标子分类</label><CategoryPicker v-model="moveDlg.dst" :with-uncat="sub !== UNCAT" /></div>
+      <div class="input-field"><label>目标子分类</label><CategoryPicker v-model="moveDlg.dst" :item="selected.size===1?chosen()[0]:undefined" :with-uncat="sub !== UNCAT" /></div>
       <div class="modal-actions">
         <button class="btn btn-ghost" type="button" @click="moveDlg = null">取消</button>
         <button class="btn btn-blue" type="button" :disabled="busy" @click="moveSelected">确定</button>

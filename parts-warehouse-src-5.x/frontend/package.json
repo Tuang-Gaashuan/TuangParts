@@ -1,11 +1,13 @@
 {
   "name": "tuangparts-frontend",
   "private": true,
-  "version": "5.0.0",
+  "version": "5.2.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "build:portal": "vite build --config vite.portal.js",
+    "build:all": "npm run build && npm run build:portal"
   },
   "dependencies": {
     "vue": "^3.5.44"

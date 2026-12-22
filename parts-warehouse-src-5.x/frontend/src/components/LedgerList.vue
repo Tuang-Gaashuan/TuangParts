@@ -9,7 +9,7 @@ const open = ref(new Set());
 const picks = ref({});      // {记录 id: Set(明细序号)}
 const busy = ref(false);
 
-const KIND = { add: "新增", remove: "删除", update: "变更" };
+const KIND = { add: "新增", remove: "删除", update: "变更", bom:"新增清单" };
 const cls = (r) => (r.total_delta > 0 ? "ledger-in" : r.total_delta < 0 ? "ledger-out" : "ledger-adjust");
 const time = (t) => String(t || "").replace("T", " ").slice(0, 19);
 const signed = (n) => (n > 0 ? "+" + n : String(n || 0));
@@ -27,6 +27,11 @@ function pick(r, i) {
   picks.value = { ...picks.value, [r.id]: s };
 }
 
+async function restore(r){
+  if(!await ask("恢复这次撤回的变动？系统会再次核对当前库存。",{okText:"取消撤回"}))return;
+  busy.value=true;
+  try{await post("/api/ledger/restore",{id:r.id});changed();toast("已取消撤回")}catch{}finally{busy.value=false}
+}
 async function undo(r, idx) {
   const what = idx ? `「${r.reason || r.action}」中的 ${idx.length} 项` : `「${r.reason || r.action}」`;
   const note = r.reason?.startsWith("合并") ? "\n（合并重复的撤回只还原数量，不会拆回两行）" : "";
@@ -60,18 +65,20 @@ async function undo(r, idx) {
             <td><span class="tag-chip" :class="{ 'tag-out': r.status === '已撤回', 'tag-neutral': r.status === '部分撤回' }">{{ r.status }}</span></td>
             <td class="col-op" @click.stop>
               <button v-if="r.undoable" class="btn btn-mini btn-ghost" type="button" :disabled="busy" @click="undo(r)"><svg class="ic" aria-hidden="true"><use href="#i-undo" /></svg> 撤回</button>
+              <button v-else-if="r.can_restore" class="btn btn-mini" :disabled="busy" @click="restore(r)">取消撤回</button>
+              <small v-else-if="r.source==='friends'">共享箱管理</small>
               <span v-else-if="!r.id.startsWith('L-')" class="ld-note" title="4.x 的旧记录只能查看">旧记录</span>
             </td>
           </tr>
           <tr v-if="open.has(r.id)" class="ld-detail-wrap open">
             <td colspan="7">
               <table class="ledger-detail-table">
-                <thead><tr><th v-if="r.undoable"></th><th>表</th><th>元件</th><th>变化</th><th class="ld-num">数量</th><th>状态</th></tr></thead>
+                <thead><tr><th v-if="r.undoable&&!r.flags?.linked"></th><th>表</th><th>元件</th><th>变化</th><th class="ld-num">数量</th><th>状态</th></tr></thead>
                 <tbody>
                   <tr v-for="(d, i) in r.details" :key="i">
-                    <td v-if="r.undoable"><input type="checkbox" :disabled="d.undone" :checked="picks[r.id]?.has(i)" aria-label="选择这项明细" @change="pick(r, i)"></td>
+                    <td v-if="r.undoable&&!r.flags?.linked"><input type="checkbox" :disabled="d.undone" :checked="picks[r.id]?.has(i)" aria-label="选择这项明细" @change="pick(r, i)"></td>
                     <td>{{ table(d) }}</td>
-                    <td>{{ name(d) }}<span v-if="d.key?.[1]" class="ld-note">{{ d.key[1] }}</span><span v-if="d.key?.[2]" class="ld-note">{{ d.key[2] }}</span></td>
+                    <td>{{ name(d) }}<span v-if="d.key?.[1]" class="ld-note">{{ d.key[1] }}</span><span v-if="d.key?.[4]" class="ld-note">{{ d.key[4] }}</span><span v-if="d.key?.[2]" class="ld-note">{{ d.key[2] }}</span></td>
                     <td>{{ KIND[d.kind] || d.kind || "—" }}</td>
                     <td class="ld-num">{{ signed(d.delta) }}</td>
                     <td>{{ d.undone ? "已撤回" : "" }}</td>

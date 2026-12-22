@@ -108,7 +108,7 @@ NAME_KEYWORDS = [
     ("一体成型", "inductor", "一体成型电感"),
     ("功率电感", "inductor", "功率电感"),
     ("共模电感", "emi", "共模滤波器"),
-    ("变压器", "inductor", "网口变压器"),
+    ("网口变压器", "inductor", "网口变压器"),
     ("电感", "inductor", "贴片电感"),
     # 二极管
     ("稳压二极管", "diode", "稳压二极管"), ("稳压管", "diode", "稳压二极管"),
@@ -137,7 +137,7 @@ NAME_KEYWORDS = [
     ("CPLD", "mcu", "可编程逻辑器件(CPLD / F...)"), ("FPGA", "mcu", "可编程逻辑器件(CPLD / F...)"),
     ("逻辑门", "logic", "逻辑门"), ("反相器", "logic", "反相器"),
     ("运放", "opamp", "运算放大器"), ("比较器", "opamp", "比较器"),
-    ("存储器", "memory", "EEPROM"), ("FLASH", "memory", "NOR FLASH"),
+    ("电可擦除只读存储器", "memory", "EEPROM"), ("NOR FLASH", "memory", "NOR FLASH"),
     ("EEPROM", "memory", "EEPROM"), ("RAM", "memory", "随机存取存储器(RAM)"),
     # 紧固件关键词
     ("螺丝", "fastener", "螺丝"), ("螺钉", "fastener", "螺丝"),
@@ -174,7 +174,7 @@ NAME_KEYWORDS = [
     ("DC-DC", "power_mgmt", "DC-DC电源芯片"), ("DC/DC", "power_mgmt", "DC-DC电源芯片"),
     ("升压", "power_mgmt", "DC-DC电源芯片"), ("降压", "power_mgmt", "DC-DC电源芯片"),
     ("充电管理", "power_mgmt", "电池管理"), ("充电", "power_mgmt", "电池管理"),
-    ("电源管理", "power_mgmt", "线性稳压器(LDO)"),
+    ("线性稳压", "power_mgmt", "线性稳压器(LDO)"),
     # 通信
     ("CAN收发器", "comm_ic", "CAN收发器"), ("CAN", "comm_ic", "CAN收发器"),
     ("RS485", "comm_ic", "RS-485 / RS-422芯片"), ("RS232", "comm_ic", "RS232芯片"),
@@ -188,18 +188,18 @@ NAME_KEYWORDS = [
     ("数码管", "display", "LED数码管"), ("显示屏", "display", "LCD显示屏"),
     ("OLED", "display", "OLED显示屏"), ("LCD", "display", "LCD显示屏"),
     # 连接器/开关
-    ("连接器", "connector", "线对板针座"), ("针座", "connector", "线对板针座"),
+    ("线对板针座", "connector", "线对板针座"), ("板端针座", "connector", "线对板针座"),
     ("排针", "connector", "排针"), ("排母", "connector", "排母"),
     ("胶壳", "connector", "胶壳(线对板 / 线对线)"),
     ("端子", "terminal", "针型端子"),
     ("USB接口", "connector", "USB连接器"), ("Type-C", "connector", "USB连接器"), ("TYPE-C", "connector", "USB连接器"),
-    ("按键", "switch", "轻触开关"), ("开关", "switch", "轻触开关"),
-    ("继电器", "relay", "功率继电器"),
+    ("按键开关", "switch", "按键开关"), ("轻触开关", "switch", "轻触开关"),
+    ("功率继电器", "relay", "功率继电器"),
     # 其他
     ("蜂鸣器", "audio", "蜂鸣器"), ("蜂鸣片", "audio", "蜂鸣片"), ("喇叭", "audio", "扬声器 / 喇叭"),
     ("磁珠", "emi", "磁珠"), ("滤波器", "emi", "EMC滤波器"), ("EMI", "emi", "EMC滤波器"),
     ("光耦", "optocoupler", "晶体管输出光耦"),
-    ("传感器", "sensor", "传感器模块"),
+    ("传感器模块", "sensor", "传感器模块"),
     ("MOS", "transistor", "场效应管(MOSFET)"),   # 放最后：CMOS 逻辑芯片先命中「逻辑门」等
     ("模块", "module", "其他模块"),
 ]
@@ -274,7 +274,7 @@ class RuleParser:
         # 数字后必须跟空格/单位词/行尾, 防止吞掉值类数字如 "100nF" 的 100)
         qty = ""
         m = re.match(r"(\d+(?:\.\d+)?)(?=\s*(?:个|片|只|颗|盘|包|PCS|pcs)?(?:\s|$))", line)
-        if m:
+        if m and not (m[1] in {"01005","0201","0402","0603","0805","1206","1210","1812","2010","2512"} and not re.match(r"\d+\s*(?:个|片|只|颗|盘|包|PCS|pcs)", line)):
             qty = str(int(float(m.group(1)))) if float(m.group(1)).is_integer() else m.group(1)
             line = re.sub(r"^\s*\d+(?:\.\d+)?\s*(?:个|片|只|颗|盘|包|PCS|pcs)?\s*", "", line, count=1)
         else:
@@ -363,7 +363,7 @@ class RuleParser:
                     cat_key, subcat = "inductor", "贴片电感"
         else:
             for kw, ck, sc in NAME_KEYWORDS:
-                if kw.lower() in line.lower():
+                if kw.lower() in line.lower() and (not kw.isascii() or re.search(r"(?<![a-zA-Z])"+re.escape(kw)+r"(?![a-zA-Z])",line,re.I)):
                     cat_key, subcat = ck, sc
                     break
             if cat_key is None:
@@ -420,7 +420,7 @@ class RuleParser:
 
         return {
             "name": name, "brand": brand, "package": package,
-            "qty": qty or "10", "spec": spec,
+            "qty": qty or "10", "inferred_qty": not bool(qty), "spec": spec,
             "cat_key": cat_key, "subcat": subcat or "", "raw": line,
         }
 

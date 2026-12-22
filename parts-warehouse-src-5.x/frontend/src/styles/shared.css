@@ -1,0 +1,44 @@
+/* 中文正文字重和数字各自使用本机字族。WebView2 无需下载字体。 */
+body:is([data-type=system],[data-type=notosc]){font-weight:410;font-kerning:normal;text-rendering:auto}
+body:is([data-type=system],[data-type=notosc]) :is(h1,h2,h3,h4){font-weight:580;letter-spacing:.015em;line-height:1.38}
+body:is([data-type=system],[data-type=notosc]) :is(.tree button,.rail nav button,.part-title small,.btn,.shelf-table,.link){letter-spacing:.012em}
+body:is([data-type=system],[data-type=notosc]) :is(.part-name,.tree button.picked,.btn.btn-blue,.bar .crumb){font-weight:550}
+body:is([data-type=system],[data-type=notosc]) :is(.part-title small,.workspace-search-result-main span){line-height:1.56}
+body:is([data-type=system],[data-type=notosc]) :is(.numeric,.stock-summary,.match-balance){font-variant-numeric:tabular-nums;letter-spacing:0}
+.stock-scope{display:inline-flex;align-items:center;gap:2px;background:var(--surface-2);border:var(--bd);border-radius:9px;padding:3px;flex-shrink:0}
+.stock-scope button{padding:4px 13px;border-radius:6px;min-height:27px;line-height:1.4;font-size:var(--fs-sm);color:var(--text-2);white-space:nowrap}
+.stock-scope button:hover{background:var(--surface-3)}
+.stock-scope button[aria-pressed=true]{color:var(--ink);font-weight:550;background:var(--accent-soft)}
+.stock-scope small{font-size:var(--fs-xs);color:var(--text-2);padding:0 7px}
+.shelf-table .shared-origin,.workspace-search-results .shared-origin,.shared-context,.stock-summary.metrics .shared-total{color:var(--ink)}
+.shared-origin{display:inline-block;max-width:100%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;vertical-align:bottom;font:500 var(--fs-xs)/1.6 var(--font-ui);margin-inline-end:7px}
+.shared-origin .ic,.shared-total .ic,.shared-context .ic{width:1.08em;height:1.08em;vertical-align:-.14em;margin-right:4px;stroke-width:1.8}
+.shared-context{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-bottom:14px;font-size:var(--fs-sm);overflow-wrap:anywhere}
+.shared-context span:last-child{color:var(--text-2);margin-left:auto}
+.shelf-table .shared-row .numeric small{font-size:var(--fs-xs);color:var(--text-2)}
+.shelf-table .shared-row .params{color:var(--text-3)}
+.shelf-status{flex-wrap:wrap}
+.stock-summary.metrics .shared-total{padding:2px 0}
+@media(max-width:760px){
+ .browse-page .detail-head:has(.stock-scope){flex-wrap:wrap;row-gap:10px}
+ .browse-page .detail-head .stock-scope{order:3}
+ .browse-page .detail-head:has(.stock-scope)>small{order:4}
+ .stock-scope button{padding:4px 10px}
+ .workspace-search-results .workspace-search-result:has(.shared-origin) .result-location{display:block}
+ .workspace-search-results .workspace-search-result:has(.shared-origin) .workspace-search-result-meta::before{content:"好友可用"}
+ .stock-summary.metrics .shared-total{margin-right:auto}
+}
+
+@media(min-width:631px){.shelf-table .shared-origin.narrow-source{display:none}}
+.shelf-table .shared-row .params .shared-origin{margin:0;color:var(--ink);font-size:var(--fs-sm)}
+
+.remember-device{display:grid;gap:3px}
+.stack .remember-device label.inline{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:550;color:var(--text);cursor:pointer;min-height:26px}
+.stack .remember-device input[type="checkbox"]{width:16px;height:16px;min-height:0;flex:0 0 16px;margin:0;align-self:center}
+.remember-device small{padding-inline-start:25px;color:var(--text-2);line-height:1.5}
+.restore-screen{display:grid;place-items:center;min-height:100dvh;background:var(--bg);padding:24px}
+.restore-box{width:min(410px,100%);display:grid;gap:14px}
+.restore-box>b{color:var(--accent);font-weight:700}
+.restore-box h2,.restore-box p{margin:0}
+.restore-box p{color:var(--text-2);line-height:1.7}
+.restore-box .actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap}

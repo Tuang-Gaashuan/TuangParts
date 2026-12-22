@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """BOM清单 Excel 持久化。
 
-每个已确认的 BOM 清单独立保存为 data/BOM清单/<名称>.xlsx。
+每个已确认的 BOM 清单独立保存为 data/BOM清单/<名称>--<标识>.xlsx。
 Excel 既供用户查看，也保存仓库匹配绑定所需的 JSON 原始字段。
 """
 from __future__ import annotations
@@ -10,9 +10,12 @@ import json
 import os
 import re
 import uuid
+import hashlib
+import zipfile
 from datetime import datetime
 
 from openpyxl import Workbook, load_workbook
+from warehouse.util import units
 
 DIR_NAME = "BOM清单"
 LEGACY_NAME = "bom_lists.json"
@@ -60,14 +63,18 @@ def _meta(ws) -> dict:
         "source": str(ws["B2"].value or ""),
         "created_at": str(ws["B3"].value or ""),
         "updated_at": str(ws["B5"].value or ""),
+        "copies": units(ws["E1"].value or 1,"计划套数") if ws["D1"].value=="计划套数" else 1,
     }
 
 
 def _path_for(data_dir: str, item: dict) -> str:
-    return os.path.join(_dir(data_dir), _clean_filename(item.get("name")) + ".xlsx")
+    base = _clean_filename(item["name"])[:65]
+    marker = hashlib.sha256(str(item["id"]).encode()).hexdigest()[:16]
+    return os.path.join(_dir(data_dir), f"{base}--{marker}.xlsx")
 
 
-def _read_xlsx(path: str) -> dict | None:
+def _read_xlsx(path) -> dict | None:
+    wb = None
     try:
         wb = load_workbook(path, read_only=True, data_only=True)
         ws = wb[SHEET_NAME] if SHEET_NAME in wb.sheetnames else wb.active
@@ -99,11 +106,13 @@ def _read_xlsx(path: str) -> dict | None:
                                  "package": values[11] or "", "spec": values[13] or ""},
                 }
             rows.append({"item": item, "selected": selected})
-        wb.close()
         meta["items"] = rows
         return meta
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile):
         return None
+    finally:
+        if wb is not None:
+            wb.close()
 
 
 def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
@@ -113,6 +122,7 @@ def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
     ws = wb.active
     ws.title = SHEET_NAME
     ws["A1"], ws["B1"] = "BOM清单名称", item["name"]
+    ws["D1"], ws["E1"] = "计划套数",item.get("copies",1)
     ws["A2"], ws["B2"] = "来源文件", item.get("source", "")
     ws["A3"], ws["B3"] = "创建时间", item["created_at"]
     ws["A4"], ws["B4"] = "清单ID", item["id"]
@@ -139,8 +149,13 @@ def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
     for i, width in enumerate(widths, 1):
         ws.column_dimensions[chr(64 + i) if i <= 26 else "R"].width = width
     tmp = path + ".tmp"
-    wb.save(tmp)
-    os.replace(tmp, path)
+    try:
+        wb.save(tmp)
+        os.replace(tmp, path)
+    finally:
+        wb.close()
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return item
 
 
@@ -197,13 +212,20 @@ def list_lists(data_dir: str) -> list[dict]:
     return [{
         "id": x.get("id", ""), "name": x.get("name", ""), "source": x.get("source", ""),
         "created_at": x.get("created_at", ""), "updated_at": x.get("updated_at", ""),
-        "count": len(x.get("items", [])),
+        "count": len(x.get("items", [])), "copies":x.get("copies",1),"revision":revision(x),
     } for x in _all_xlsx(data_dir)]
 
 
 def get_list(data_dir: str, list_id: str) -> dict | None:
     _migrate_legacy(data_dir)
     return next((x for x in _all_xlsx(data_dir) if x.get("id") == list_id), None)
+
+
+def revision(item):
+    # 对内容做比较，避免两台窗口在同一秒保存时只凭时间漏检。
+    fields = [item.get(k) for k in ("id","name","source","copies")]
+    fields.append([dict(x,selected=x.get("selected") or {}) for x in item.get("items",[])])
+    return hashlib.sha256(json.dumps(fields,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 
 
 def save_list(data_dir: str, payload: dict) -> dict:
@@ -215,25 +237,33 @@ def save_list(data_dir: str, payload: dict) -> dict:
         raise ValueError("BOM 清单至少需要一条物料")
     now = datetime.now().isoformat(timespec="seconds")
     existing = get_list(data_dir, str(payload.get("id") or "")) if payload.get("id") else None
+    if payload.get("revision") and (not existing or revision(existing)!=payload["revision"]):
+        raise ValueError("项目已在其他窗口修改或删除，请重新打开后核对")
     item = {
+        "copies":units(payload.get("copies",1),"计划套数"),
         "id": str(payload.get("id") or uuid.uuid4().hex), "name": name,
         "source": str(payload.get("source") or "").strip()[:200],
         "created_at": (existing or {}).get("created_at", now), "updated_at": now,
         "items": rows,
     }
-    target = _path_for(data_dir, item)
-    if existing and existing.get("_path") and existing["_path"] != target:
-        try:
-            os.remove(existing["_path"])
-        except OSError:
-            pass
+    target = existing["_path"] if existing else _path_for(data_dir, item)
+    if not existing and os.path.exists(target):
+        raise ValueError("清单目标文件已存在，请另存")
+    from warehouse.workspace import read
+    if item["id"] in read(data_dir).get("holds", {}):
+        raise ValueError("该项目已预留库存，请先释放再编辑清单")
     return _write_xlsx(data_dir, item, target)
 
 
-def delete_list(data_dir: str, list_id: str) -> bool:
+def delete_list(data_dir: str, list_id: str, expected="") -> bool:
+    from warehouse.workspace import read
+    if list_id in read(data_dir).get("holds", {}):
+        raise ValueError("该项目已预留库存，请先释放再删除")
     item = get_list(data_dir, list_id)
     if not item:
         return False
+    if expected and revision(item)!=expected:
+        raise ValueError("项目已在其他窗口修改，请重新核对后删除")
     try:
         os.remove(item["_path"])
     except OSError:

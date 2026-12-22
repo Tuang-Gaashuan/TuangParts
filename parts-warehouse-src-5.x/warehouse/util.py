@@ -22,8 +22,16 @@ def parse_qty(v) -> int:
 
 
 def identity(row) -> tuple:
-    """元件身份：(名称, 品牌, 封装, 规格) = 第 0/1/2/6 列。"""
-    return tuple(cell(row[i]) if len(row) > i else "" for i in (0, 1, 2, 6))
+    """元件身份使用名称、品牌、封装和规格。有明确库位时追加第 5 项。"""
+    base = tuple(cell(row[i]) if len(row) > i else "" for i in (0, 1, 2, 6))
+    return base + ((cell(row[4]),) if len(row) > 4 and cell(row[4]) else ())
+
+
+def units(value, label="数量"):
+    text = cell(value).replace(",", "")
+    if not re.fullmatch(r"[0-9]{1,9}(?:\.0+)?\s*(?:个|件|只|片|颗|pcs)?", text, re.I) or parse_qty(text) < 1:
+        raise ValueError(f"{label}必须是大于 0 的整数")
+    return parse_qty(text)
 
 
 def now() -> str:

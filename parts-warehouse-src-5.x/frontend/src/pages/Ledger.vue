@@ -6,7 +6,7 @@ import LedgerList from "../components/LedgerList.vue";
 
 const f = reactive({ start: "", end: "", action: "" });
 const records = ref([]);
-const ACTIONS = ["入库", "出库", "调整", "删除", "移动", "导入数据包", "撤回"];
+const ACTIONS = ["入库", "出库", "调整", "删除", "移动", "导入数据包", "撤回", "取消撤回"];
 
 async function load() {
   try { records.value = (await get("/api/ledger", { ...f, limit: 500 })).records; } catch { /* 已提示 */ }

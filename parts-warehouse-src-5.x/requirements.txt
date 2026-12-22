@@ -5,3 +5,10 @@ httpx==0.28.1
 pywebview==6.2.1
 # 仅打包 exe 需要
 pyinstaller==6.22.3
+
+rapidocr==3.10.0
+onnxruntime==1.32.0
+opencv-python-headless==4.13.0.92
+waitress==3.0.2
+cryptography==51.0.1
+uvicorn==0.54.0

@@ -88,10 +88,15 @@ def subcat_owners(subcat: str) -> list:
     return [key for key, (_, subs) in CATEGORIES.items() if subcat in subs]
 
 
+_OWNERS = {}
+for _group, (_name, _subs) in CATEGORIES.items():
+    for _sub in _subs:
+        _OWNERS.setdefault(_sub, _group)
+
+
 def primary_owner(subcat: str) -> str | None:
     """子分类物理文件所在的一级分类 key (取第一个归属)。"""
-    owners = subcat_owners(subcat)
-    return owners[0] if owners else None
+    return _OWNERS.get(subcat) if isinstance(subcat,str) else None
 
 
 def safe_filename(name: str) -> str:

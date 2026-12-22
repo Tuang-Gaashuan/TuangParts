@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from flask import current_app, jsonify, request
+from flask import current_app, jsonify, request, g, has_request_context
 
 from warehouse import llm, migrate, settings as settings_mod
 
@@ -16,8 +16,10 @@ class Ctx:
         self.settings = settings_mod.load_settings(self.app_dir)
         override = os.environ.get("TUANGPARTS_DATA_DIR", "").strip()
         self.data_dir = os.path.abspath(override) if override else settings_mod.resolve_data_dir(self.app_dir)
+        if has_request_context():
+            self.data_dir = g.get("profile_root", self.data_dir)
         os.makedirs(self.data_dir, exist_ok=True)
-        migrate.run(self.data_dir)
+
 
     @property
     def ai(self):
