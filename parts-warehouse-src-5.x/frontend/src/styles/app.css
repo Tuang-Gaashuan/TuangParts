@@ -1,0 +1,43 @@
+/* 5.0 Vue 版新增的样式；变量沿用 style.css */
+.toast-error { background: var(--danger); color: #fff; }
+.confirm-text { white-space: pre-line; margin-bottom: var(--s4); }
+.mode-seg { display: inline-flex; }
+
+.item-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin: var(--s3) 0; }
+.item-toolbar-sep { width: 1px; height: 20px; background: var(--line); margin: 0 var(--s1); }
+.item-toolbar-gap { flex: 1; }
+.detail-head .mode-seg, .detail-head .hint { margin: 0; }
+
+.item-table td { padding-top: 2px; padding-bottom: 2px; }
+.item-table .col-cb, .col-cb { width: 28px; text-align: center; }
+.cell-input {
+  width: 100%; min-width: 60px; border: 1px solid transparent; background: transparent;
+  color: inherit; font: inherit; padding: 4px 6px; border-radius: 4px;
+}
+.cell-input:hover { border-color: var(--line); }
+.cell-input:focus { border-color: var(--accent); background: var(--surface); outline: none; }
+.cell-input-new { border-color: var(--line); background: var(--surface); }
+.cell-ro { color: var(--text-2); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.qty-cell { white-space: nowrap; }
+.qty-step, .qty-val {
+  border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit;
+  border-radius: 4px; cursor: pointer; padding: 2px 6px; line-height: 1.2;
+}
+.qty-step { width: 24px; color: var(--text-2); }
+.qty-val { min-width: 48px; margin: 0 2px; font-variant-numeric: tabular-nums; }
+.qty-step:hover, .qty-val:hover { border-color: var(--accent); color: var(--accent); }
+
+.row-dup > td { background: var(--warn-soft); }
+.dup-hint { color: var(--warn); font-size: var(--fs-sm); }
+.card-empty { opacity: .55; }
+
+.ledger-compact { font-size: var(--fs-sm); }
+.ledger-tools-inline { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--text-2); }
+.browse-page, .ledger-page { min-width: 0; }
+
+.settings-rail button.tab2 { border: 0; font: inherit; text-align: left; cursor: pointer; width: 100%; background: transparent; }
+.settings-rail button.tab2.active { background: var(--surface); }
+
+.parse-input textarea { width: 100%; resize: vertical; font-family: var(--font-mono, monospace); }
+.purchase-results { background: var(--surface-2); }
