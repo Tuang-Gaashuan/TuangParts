@@ -143,10 +143,31 @@ class Op:
         else:
             rows[i][QTY] = str(left)
 
-    def update(self, sub: str, key, fields: dict, merge: bool = False) -> None:
+    def _move_staple(self, src, old_key, dst, new_key):
+        """原位置已空才迁移常备提醒。记录涉及的两个位置，撤回时不覆盖后续设置。"""
+        if UNCAT in (src, dst) or (src, old_key) == (dst, new_key) or self.find(src, old_key) >= 0:
+            return
+        state = self.state if self.state is not None else workspace.read(self.data_dir)
+        entries = state.get("staples", {})
+        old = workspace.staple_slot(src, old_key)
+        if old not in entries:
+            return
+        new = workspace.staple_slot(dst, new_key)
+        if new in entries and entries[new]["threshold"] != entries[old]["threshold"]:
+            raise OpError("目标位置已有不同的常备下限，请选择旧位置继续常备，或先调整下限")
+        self.state = state
+        self.flags["linked"] = True
+        change = self.flags.setdefault("staples", {"before": {}, "after": {}})
+        for slot in (old, new):
+            change["before"].setdefault(slot, entries.get(slot))
+        entries[new] = dict(entries.pop(old), sub=dst, key=list(new_key))
+        change["after"].update({old: None, new: entries[new]})
+
+    def update(self, sub: str, key, fields: dict, merge: bool = False, move_staple: bool = True) -> None:
         """改字段（可含数量）。改后身份撞上另一条元件：merge=True 就并过去，否则报错。"""
         rows = self.rows(sub)
         i = self._need(sub, key)
+        old_key = identity(rows[i])
         new = list(rows[i])
         for k, v in fields.items():
             if k in tables.keys(sub):
@@ -164,26 +185,35 @@ class Op:
             self.flags["linked"] = True
         if j < 0:
             rows[i] = new
-            return
-        if not merge:
+        elif not merge:
             raise OpError(f"已存在相同的元件「{_name(new)}」（名称、品牌、封装、规格都一样），可选择合并")
-        _merge_into(rows[j], new)
-        del rows[i]
+        else:
+            dst_key = identity(rows[j])
+            _merge_into(rows[j], new)
+            new = rows[j]
+            del rows[i]
+            if move_staple:
+                self._move_staple(sub, dst_key, sub, identity(new))
+        if move_staple:
+            self._move_staple(sub, old_key, sub, identity(new))
 
     def remove(self, sub: str, key) -> list:
         rows = self.rows(sub)
         return rows.pop(self._need(sub, key))
 
-    def move(self, src: str, key, dst: str, fields: dict = None) -> None:
+    def move(self, src: str, key, dst: str, fields: dict = None, move_staple: bool = True) -> None:
         """移到另一张表（归类）；目标里有同身份元件就合并数量。"""
         if src == dst:
             if fields:
-                self.update(src, key, fields)
+                self.update(src, key, fields, move_staple=move_staple)
             return
         self.flags["linked"] = True
-        item = tables.item_from_row(src, self.remove(src, key))
+        row = self.remove(src, key)
+        item = tables.item_from_row(src, row)
         item.update(fields or {})
-        self.add(dst, item)
+        new = self.add(dst, item)
+        if move_staple:
+            self._move_staple(src, identity(row), dst, identity(new))
 
     def merge_duplicates(self, sub: str) -> int:
         """同身份的多行并成一行，返回并掉的行数。"""
@@ -212,6 +242,9 @@ class Op:
                 details += diff(sub, self.old[sub], new)
         for b in self.flags.get("bom_added", []):
             details.append({"table": "BOM清单", "kind": "bom", "name": b["name"], "delta": 0})
+        if self.flags.get("friendUsed"):
+            count = sum(self.flags["friendUsed"].values())
+            details.append({"table": "项目备料", "kind": "friend", "name": f"好友已领用 {count} 件", "delta": 0})
         if not details and not self.undo_of and not self.files and self.state is None:
             return None
         if changed and self.source=="friends":

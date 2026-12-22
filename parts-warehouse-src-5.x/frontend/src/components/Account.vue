@@ -79,6 +79,12 @@ function changeServer(event){
  }
 }
 function close(){if(!busy.value)state.authOpen=false}
+function migration(){
+ if(busy.value)return;
+ close();
+ state.settingsTab="data";
+ state.settingsOpen=true;
+}
 async function togglePaired(){
  const enabled=!state.device?.cloud?.enabled
  if(!await ask(enabled?"把已归类的型号、品牌、封装、规格和可用数同步到已配对服务器？开通站主账号前，其他用户无法查看。":"停止私有同步并移除服务器上尚未认领的库存清单？本机数据不变。",{okText:enabled?"开启同步":"停止同步"}))return
@@ -123,15 +129,19 @@ async function logout(){
     <div class="row-title"><h3>{{state.user&&!switching?"我的账号":enroll?"开通站主账号":device?"离线打开仓库":remote?(reg?"加入共享站":"登录共享站"):(reg?"注册本机账号":"登录本机账号")}}</h3><button class="iconbtn" aria-label="关闭" @click="close">×</button></div>
     <template v-if="state.user&&!switching">
       <div class="identity"><span class="avatar">{{state.user.display[0]}}</span><div><b>{{state.user.display}}</b><small>@{{state.user.handle}}</small></div></div>
-      <p class="hint" v-if="state.user.remote">本站好友码 <b class="mono">{{state.user.code}}</b></p>
+      <p class="hint site-name" v-if="state.user.remote">{{state.user.primary?"站主 · 本机原仓库":"个人仓库"}} · {{state.user.server}}<br>本站好友码 <b class="mono">{{state.user.code}}</b></p>
       <div v-if="!state.user.remote" class="site-ready"><b>仅本机 · 未连接共享站</b>
        <p>这个账号的好友码只在本机有效。收到邀请后，可在这里注册或登录共享站。</p>
        <button type="button" class="btn btn-blue" @click="joinSite">用邀请连接共享站</button>
       </div>
       <p class="hint" v-else-if="state.user.offline">已用本机离线口令打开，可查阅有效的好友离线副本。共享和授权操作暂停。</p>
-      <p class="hint" v-else>连接到 {{state.inbox?.server || (state.user.remote? "好友服务":"本机服务")}}</p>
       <p class="notice" v-if="state.user.primary">正在使用原来的本机仓库。退出后仍能查料和出入库，重新登录时会同步已授权的内容。</p>
-      <p v-else class="notice">个人库存、项目和账本保存在这台电脑。切换电脑时需自行迁移，共享箱只在原仓库取回。</p>
+      <div v-else class="notice">
+       个人库存、项目和账本保存在这台电脑。退出登录可回到游客仓库，登录原账号可回到原仓库。
+       <template v-if="state.user.remote">旧本机账号请选「仅本机」。{{state.user.offline?"连接共享站并登录后才能从旧本机账号复制。":""}}</template>
+       共享箱物料请在原仓库取回。
+       <button class="link" :disabled="busy" @click="migration">预览迁移 →</button>
+      </div>
       <p v-if="state.user.remembered&&!state.user.offline" class="hint">已保持登录。直接关闭窗口即可，主动退出会取消自动登录。</p>
       <div v-if="state.user.remote" class="stack local-access">
         <div class="row-title"><b>本机离线访问</b><span class="tag" :class="{green:enabled}">{{enabled?"已启用":"未启用"}}</span></div>
@@ -192,3 +202,6 @@ async function logout(){
     </form>
   </Modal>
 </template>
+<style scoped>
+.site-name { overflow-wrap: anywhere; }
+</style>

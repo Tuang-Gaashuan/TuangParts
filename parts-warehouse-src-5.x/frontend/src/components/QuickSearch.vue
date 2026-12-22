@@ -9,6 +9,7 @@ const input = ref(null)
 const query = ref("")
 const show = ref(false)
 const active = ref(-1)
+let previous
 const q = computed(() => query.value.trim())
 const preview = computed(() => show.value && state.page !== "search" ? q.value : "")
 const { result, error } = useStockSearch(preview, 6)
@@ -34,13 +35,15 @@ const entries = computed(() => {
 
 watch(entries, () => { active.value = -1 })
 watch(q, value => { if (state.page === "search") state.q = value })
-watch(() => state.profileVersion, () => { query.value = ""; show.value = false })
+watch(() => state.profileVersion, () => { query.value = ""; show.value = false; previous = null })
 watch(() => state.page, page => {
   show.value = false
+  previous = null
   query.value = page === "search" ? state.q : ""
 })
 
 function focus() {
+  if (document.activeElement !== input.value) previous = document.activeElement
   input.value?.focus()
   input.value?.select()
   show.value = true
@@ -59,10 +62,17 @@ function choose(index) {
 
 function handleKey(e) {
   if (e.isComposing || e.keyCode === 229) return
-  if (e.key === "Escape" && preview.value) {
-    // 第一次 Esc 只收起建议，保留刚输入的型号。
+  if (e.key === "Escape") {
     e.preventDefault()
+    if (e.repeat) return
+    // 第一次 Esc 只收起建议。再次按下返回发起搜索的位置，不清空型号。
+    if (!preview.value) {
+      if (previous?.isConnected && previous !== document.body && !previous.closest("[inert]")) previous.focus({preventScroll:true})
+      else input.value?.blur()
+      previous = null
+    }
     show.value = false
+    active.value = -1
     return
   }
   if (!["ArrowDown", "ArrowUp"].includes(e.key)) return
@@ -76,7 +86,7 @@ function handleKey(e) {
   nextTick(() => document.getElementById("quick-" + active.value)?.scrollIntoView({ block: "nearest" }))
 }
 function shortcut(e) {
-  if (e.key !== "/" || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return
+  if (e.key !== "/" || e.isComposing || e.keyCode === 229 || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return
   if (e.target.closest?.("input,textarea,select,[contenteditable]") || document.querySelector(".modal,.mobile-open")) return
   e.preventDefault()
   focus()

@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
-"""出库/BOM：需求和库存匹配（候选带 key），已保存的 BOM 清单。真正扣库存走 /api/stock。"""
+"""BOM 项目、预留、出库、待补领与进度查询。"""
+from pathlib import Path
+from uuid import uuid4
+
 from flask import Blueprint
 
 from api import arg, body, ctx, fail, ok
-from warehouse import bom_lists, withdraw_match, workspace, planning
-from warehouse.util import parse_qty
+from warehouse import bom_lists, withdraw_match, workspace, planning, project_credit, project_progress, transaction
+from warehouse.inventory import OpError
+from warehouse.util import units
 
 bp = Blueprint("outbound", __name__)
 
@@ -24,11 +28,18 @@ def boms():
     d = ctx().data_dir
     data = workspace.read(d)
     items = bom_lists.list_lists(d)
+    remaining = {}
+    for ref, task in data.get("remaining",{}).items():
+        rows = [dict(item=r["item"],unit=units(r["item"]["qty"])) for r in task["items"]]
+        project_credit.apply_credits(d,{"remaining":ref},rows,1,data=data)
+        remaining[ref] = dict(task,friendQty=sum(r["friendQty"] for r in rows),
+                              outstanding=sum(r["unit"]-r["friendQty"] for r in rows))
     for row in items:
         hold = data.get("holds",{}).get(row["id"])
         row["held"] = sum(l["qty"] for l in hold["lines"]) if hold else 0
         row["copies"] = hold["copies"] if hold else row.get("copies",1)
-    return ok(items=items, remaining=data.get("remaining",{}))
+        row["batchId"] = project_credit.batch_id(data, row)
+    return ok(items=items, remaining=remaining)
 
 
 @bp.get("/api/boms/get")
@@ -44,7 +55,22 @@ def bom_get():
 
 @bp.post("/api/boms/save")
 def bom_save():
-    saved = bom_lists.save_list(ctx().data_dir, body())
+    root, b = ctx().data_dir, body()
+    if b.get("resolveExcel") in ("sheet","saved"):
+        saved = bom_lists.resolve_excel(root,b)
+    elif b.get("remaining"):
+        raise ValueError("补领任务只能更换库存选择，不能覆盖原项目")
+    elif not b.get("id") and b.get("draftId"):
+        if not project_credit.batch_id(workspace.read(root),b):
+            raise ValueError("临时需求标识无效，请重新打开")
+        # Excel 与临时批次关联必须一起保存，异常中断也不能遗留第二份项目。
+        payload = dict(b,id=uuid4().hex,name=str(b.get("name") or "").strip()[:120])
+        target = bom_lists._path_for(root,payload)
+        with transaction.protect(root,[target,Path(root)/transaction.STATE]):
+            saved = bom_lists.save_list(root,payload)
+            project_credit.adopt_draft(root,b,saved["id"])
+    else:
+        saved = bom_lists.save_list(root,b)
     return ok(id=saved["id"],revision=bom_lists.revision(saved))
 
 
@@ -57,24 +83,17 @@ def bom_delete():
 
 @bp.post("/api/boms/prepare")
 def bom_prepare():
-    """按套数放大需求量再匹配；之前保存时选的库存行带回 saved_selected，前端按 key 预选。"""
-    b = body()
-    c = ctx()
-    item = bom_lists.get_list(c.data_dir, b.get("id", ""))
-    if not item:
-        return fail("清单不存在")
-    copies = max(1, parse_qty(b.get("copies", 1)))
-    needs, saved = [], []
-    for entry in item.get("items", []):
-        req = dict(entry.get("item") or {})
-        req["qty"] = str(parse_qty(req.get("qty")) * copies)
-        needs.append(req)
-        saved.append(entry.get("selected") or {})
-    res = _match(needs, c.data_dir)
-    for r, s in zip(res["results"], saved):
-        if s:
-            r["saved_selected"] = s
-    return ok(name=item.get("name", ""), **res)
+    """旧接口保留放大后的 item.qty 和 saved_selected，套数和匹配使用实际核料口径。"""
+    b, root = body(), ctx().data_dir
+    data = workspace.read(root)
+    item, saved = project_progress.choose(root,data,b.get("id"),b.get("copies"),b.get("remaining"))
+    res = planning.plan(root,item,saved=saved,data=data)
+    for r, entry in zip(res["results"], item["items"]):
+        r["item"] = dict(r["item"],qty=str(r["need"]))
+        if entry.get("selected"):
+            r["saved_selected"] = entry["selected"]
+    return ok(name=item["name"], matched=sum(bool(r["candidates"]) for r in res["results"]),
+              total=len(res["results"]), simulation=bool(item.get("simulation")), **res)
 
 @bp.post("/api/boms/plan")
 def plan():
@@ -91,13 +110,15 @@ def summary():
     d = ctx().data_dir
     data = workspace.read(d)
     rows = []
-    for b in bom_lists._all_xlsx(d)[:6]:
-        h = data.get("holds",{}).get(b["id"])
-        result = dict(name=b["name"], id=b["id"], count=len(b["items"]), copies=h["copies"] if h else b.get("copies",1), held=bool(h))
+    for b, saved in project_progress.current(d,data):
+        result = {k:b[k] for k in ("name","id","projectId","batchId","remaining","copies","held")}
+        result.update(count=len(b["items"]), excelConflictCount=len((saved or {}).get("excelConflicts",[])))
         try:
-            r = planning.plan(d, {**b, "items":h["items"] if h else b["items"], "copies":result["copies"]})
-            result.update(missing=r["missing_rows"],kits=r["kits"])
-        except ValueError:
-            result.update(missing=None,kits=0)
+            r = planning.plan(d,b,saved=saved,data=data)
+            result.update(missing=r["missing_rows"], shortage=r["shortage"], kits=r["kits"])
+        except (OpError, ValueError):
+            result.update(missing=None,shortage=None,kits=0)
         rows.append(result)
+        if len(rows)>=6:
+            break
     return ok(items=rows)

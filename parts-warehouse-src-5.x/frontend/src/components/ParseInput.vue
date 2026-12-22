@@ -13,9 +13,19 @@ const busy = ref(false);
 const fileEl = ref(null);
 
 async function run(fn, kind) {
-  if (mode.value==="ai" && !await ask("解析时可能将文本文字或表格明细发给设置中的模型服务。确认继续？")) return;
+  if(busy.value)return;
   busy.value = true;
-  try { const r=await fn(); if(r.items?.length) emit("parsed", r, kind); else toast("没有可导入的物料，已忽略 "+(r.dropped_nc||0)+" 条不贴项","error"); } catch { /* 已提示 */ } finally { busy.value = false; }
+  try {
+    if (mode.value==="ai" && !await ask("解析时可能将文字或表格明细发给设置中的模型服务。确认继续？")) return;
+    const r=await fn();
+    if(r.items?.length) emit("parsed", r, kind);
+    else toast("没有可导入的物料，已忽略 "+(r.dropped_nc||0)+" 条不贴项","error");
+  } catch { /* 已提示 */ } finally { busy.value = false; }
+}
+function shortcut(e){
+ if((e.ctrlKey||e.metaKey)&&e.key==="Enter"&&!e.isComposing&&!e.repeat&&text.value.trim()){
+   e.preventDefault();parseText()
+ }
 }
 const parseText = () => run(() => post("/api/intake/parse", { source: "text", text: text.value, mode: mode.value }), "text");
 function parseFile(e) {
@@ -54,16 +64,17 @@ async function mapped(){
 
 <template>
   <div class="parse-input">
-    <textarea v-model="text" rows="4" :placeholder="props.placeholder" :disabled="busy"></textarea>
+    <textarea v-model="text" rows="4" :placeholder="props.placeholder" :disabled="busy" aria-label="物料文本" aria-keyshortcuts="Control+Enter Meta+Enter" @keydown="shortcut"></textarea>
     <div class="item-toolbar">
       <div class="mode-seg">
-        <button type="button" :class="{ active: mode === 'rules' }" @click="mode = 'rules'">本机解析</button>
-        <button type="button" :class="{ active: mode === 'ai' }" @click="mode = 'ai'">AI 解析</button>
+        <button type="button" :disabled="busy" :aria-pressed="mode==='rules'" :class="{ active: mode === 'rules' }" @click="mode = 'rules'">本机解析</button>
+        <button type="button" :disabled="busy" :aria-pressed="mode==='ai'" :class="{ active: mode === 'ai' }" @click="mode = 'ai'">AI 解析</button>
       </div>
       <button class="btn btn-blue btn-sm" type="button" :disabled="busy || !text.trim()" @click="parseText">{{ busy ? "解析中…" : "解析文本" }}</button>
       <span class="item-toolbar-sep"></span>
       <button class="btn btn-sm" type="button" :disabled="busy" @click="fileEl.click()"><svg class="ic" aria-hidden="true"><use href="#i-upload" /></svg> 导入 Excel / CSV / TXT</button>
       <button class="btn btn-sm btn-ghost" type="button" :disabled="busy" @click="mapInput.click()">指定列导入</button>
+      <small v-if="text.trim()">Ctrl + Enter 解析</small>
       <input ref="fileEl" type="file" accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" hidden @change="parseFile">
       <input ref="mapInput" type="file" data-mapping accept=".xlsx,.xls,.xlsm,.csv,.txt,.tsv" hidden @change="mapFile">
     </div>

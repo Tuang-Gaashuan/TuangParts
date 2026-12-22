@@ -5,6 +5,7 @@ import httpx
 base=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(base))
 from community.controller import Controller
+from warehouse.app_version import VERSION
 os.environ.pop("TUANGPARTS_DATA_DIR",None)
 exe=sys.argv[1:] or [sys.executable,str(base/"app.py")]
 def free():
@@ -22,7 +23,7 @@ class Desktop:
         for i in range(100):
             if self.proc.poll()!=None:raise RuntimeError("desktop quit")
             try:
-                assert self.client.get("health").json()["version"]=="5.2.4"
+                assert self.client.get("health").json()["version"]==VERSION
                 break
             except httpx.ConnectError:time.sleep(.1)
         else:raise RuntimeError("desktop timed out")

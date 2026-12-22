@@ -15,7 +15,8 @@ function navigate(e) {
   if (e.key === "Escape") return focusSearch()
   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return
   e.preventDefault()
-  const button = e.target
+  const button = e.target.closest(".workspace-search-result")
+  if (!button) return
   const list = e.currentTarget
   if (e.key === "ArrowUp" && !button.previousElementSibling) return focusSearch()
   const next = {
@@ -66,7 +67,7 @@ async function loadMore() {
         <small>↑ ↓ 选物料　Enter {{result.shared?'打开物料':'定位原表'}}　Esc 返回搜索框</small>
       </div>
       <div class="result-columns" aria-hidden="true"><span>型号 / 规格</span><span>分类</span><span>{{result.shared?'库位 / 来源':'库位'}}</span><span>可用 / 在库</span></div>
-      <div class="workspace-search-results" @keydown="navigate">
+      <div class="workspace-search-results" @keydown="navigate" :aria-busy="pending" aria-label="匹配物料" role="group">
         <button v-for="(it,i) in result.items" :key="it.sub + JSON.stringify(it.key) + (it.dup ? ':' + i : '')"
           class="workspace-search-result" type="button" @click="locate(it)">
           <span class="workspace-search-result-main"><b>{{it.name || "未命名物料"}}</b><span>{{partText(it)}}</span></span>

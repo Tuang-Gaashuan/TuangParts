@@ -17,7 +17,7 @@ const grant=ref(null),direct=ref(null),limit=ref(60);
 const data=computed(()=>state.inbox), me=computed(()=>state.user?.id);
 const error=computed(()=>data.value?.offline||state.socialFailed);
 const localOnly=computed(()=>!!state.user&&!state.user.remote);
-const friendError=ref("");
+const friendError=ref(""),recordFilter=ref("all"),recordSearch=ref("");
 const locationText=computed(()=>{
  if(localOnly.value)return "仅本机 · 未连接共享站";
  if(state.user?.offline)return "离线仓库 · 只读共享记录";
@@ -38,7 +38,16 @@ const offers=computed(()=>{
    .sort((a,b)=>(a.fit?.rank??3)-(b.fit?.rank??3));
 });
 const tabs=computed(()=>[["find","找物料",0],["loans","共享记录",actionable.value],["mine","我的共享箱",data.value?.pending.length||0],["contacts","好友",incoming.value],["cloud","我的云库存",0]]);
-const loans=computed(()=>data.value?.loans.filter(l=>history.value===done(l))||[]);
+const records=computed(()=>data.value?.loans.filter(l=>history.value===done(l))||[]);
+const loans=computed(()=>records.value.filter(l=>{
+ const q=recordSearch.value.trim().toLowerCase();
+ if(recordFilter.value==="mine"&&l.owner!==me.value)return false;
+ if(recordFilter.value==="received"&&l.owner===me.value)return false;
+ if(recordFilter.value==="todo"&&!needsAttention(l,me.value))return false;
+ return !q||[l.name,partText(l),l.owner_name,l.borrower_name,l.owner_handle,l.borrower_handle,l.note].join(" ").toLowerCase().includes(q)
+}));
+function resetRecords(){recordFilter.value="all";recordSearch.value=""}
+watch(history,resetRecords);
 const actionable=computed(()=>data.value?.loans.filter(l=>needsAttention(l,me.value)).length||0);
 const actions=l=>availableActions(l,me.value);
 const view=computed(()=>error.value?"find":state.friendsTab);
@@ -72,7 +81,9 @@ async function run(action,payload,success,confirmText=""){
  try{
    const res=await social(action,payload,{quiet:action==="add"});
    const settled=res.state==="completed";
-   toast(res.message||(settled?"已确认收到，本次共享完成":success),res.pending?"error":"info");
+   if(res.credited){changed();clearSearch()}
+   if(action==="pickup"||action==="apply")resetRecords()
+   toast(res.message||(res.credited?"已领用 "+payload.qty+" 件，已计入本次备料":settled?"已确认收到，本次共享完成":success),res.pending||res.credited===false?"error":"info");
    if(settled)history.value=true;
    if(action==="add"){code.value="";friendError.value=""}
    if(action==="grant")grant.value=null;
@@ -125,9 +136,12 @@ function toggleCloud(enabled){
  const text=enabled?"同步可用物料的型号、品牌、封装、规格、分类和数量到当前好友服务，供本人在线查看？好友权限保持不变。":"停止私有同步？已向好友开放的库存仍会按权限同步。若需停止对外共享，请在好友页暂停全部共享。";
  return run("private_stock",{enabled},enabled?"已开启私有同步":"已关闭私有同步",text);
 }
+let lookupId=0;
 async function lookup(){
+ const n=++lookupId, query=stockQ.value.trim();
  try{
-   const r=await get("/api/search",{q:stockQ.value.trim()});
+   const r=await get("/api/search",{q:query});
+   if(n!==lookupId||query!==stockQ.value.trim())return;
    stock.value=r.items.filter(it=>it.sub!=="未分类"&&Number(it.qty)>Number(it.held||0));
    searched.value=true;
  }catch{}
@@ -136,7 +150,7 @@ async function host(){
   try{await window.pywebview.api.friends_host();toast("已打开好友服务窗口，请选择监听地址")}
   catch{toast("请打开软件目录中的「启动好友服务」","error")}
 }
-function clearSearch(){state.friendsQuery="";state.borrowItem=null;contact.value=""}
+function clearSearch(){state.friendsQuery="";state.borrowItem=null;state.borrowBinding=null;contact.value=""}
 function publish(){
  const {it,qty}=selected.value;
  if(!quantity(qty)||qty>Number(it.qty)-(it.held||0))return toast("可用库存不足","error");
@@ -145,7 +159,7 @@ function publish(){
 function loanTime(l){return new Date(l.updated*1000).toLocaleString("zh-CN",{hour12:false})}
 </script>
 <template>
-<section>
+<section class="friends-page">
   <div class="page-title">
     <div><h1>好友共享</h1><p class="service-location">{{state.user?locationText:"添加好友后，可按人设置库存权限和离线访问。"}}</p></div>
     <div v-if="state.user&&!state.user.offline" class="actions">
@@ -176,7 +190,7 @@ function loanTime(l){return new Date(l.updated*1000).toLocaleString("zh-CN",{hou
       <button v-if="state.user.offline" class="link" @click="needLogin()">我的账号</button>
     </div>
     <p v-if="data?.warning" class="notice">{{data.warning}}</p>
-    <div v-if="tabsShown.length" class="tabbar"><button v-for="[id,label,n] in tabsShown" :key="id" :class="{current:view===id}" @click="state.friendsTab=id">{{label}}<em v-if="n">{{n}}</em></button></div>
+    <div v-if="tabsShown.length" class="tabbar" role="group" aria-label="共享视图"><button v-for="[id,label,n] in tabsShown" :key="id" :class="{current:view===id}" :aria-pressed="view===id" @click="state.friendsTab=id">{{label}}<em v-if="n">{{n}}</em></button></div>
     <template v-if="data">
       <PickupFeed :records="data.loans" :busy="busy" @read="run('read_pickups',{ids:$event},'已标记为已读')"/>
       <div v-if="data.syncIssues?.length" class="notice" role="alert">
@@ -265,8 +279,16 @@ function loanTime(l){return new Date(l.updated*1000).toLocaleString("zh-CN",{hou
         </div>
         <div v-if="!mine.length" class="blank"><b>共享箱为空</b><p>从个人库存转入后，获准的好友可以直接领用，也可按权限发起申请。</p></div>
       </div>
-      <div v-else class="panel">
-        <div class="row-title"><h2>共享记录</h2><div class="mode-seg"><button :class="{active:!history}" @click="history=false">进行中</button><button :class="{active:history}" @click="history=true">已结束</button></div></div>
+      <div v-else class="panel record-panel">
+        <div class="row-title"><h2>共享记录 <small>{{loans.length}} / {{records.length}}</small></h2><div class="mode-seg"><button :class="{active:!history}" @click="history=false">进行中</button><button :class="{active:history}" @click="history=true">已结束</button></div></div>
+        <div class="actions record-filter" v-if="records.length">
+          <input type="search" class="grow" v-model="recordSearch" placeholder="搜索物料、好友或留言" aria-label="搜索共享记录">
+          <select v-model="recordFilter" aria-label="筛选共享记录">
+            <option value="all">所有记录</option><option value="mine">我提供的</option><option value="received">我申请或领用的</option>
+            <option v-if="!history" value="todo">需要我处理</option>
+          </select>
+          <button v-if="recordSearch||recordFilter!=='all'" class="link" @click="resetRecords">清除筛选</button>
+        </div>
         <div v-for="l in loans" :key="l.id" class="line loan">
           <span :class="['tag',l.owner===me?'':'green']">{{l.owner===me?"我提供":l.pickup?"我领用":"我申请"}}</span>
           <div class="spacer"><b>{{l.name}} × {{l.qty}}</b> <span v-if="l.pickup" class="tag">免审批</span> <span class="tag" :class="l.mode==='share'?'green':'amber'">{{modeName(l)}}</span> <span v-if="l.direct&&l.state==='asking'" class="tag">未扣库存</span><small>{{partText(l)}}</small>
@@ -276,7 +298,8 @@ function loanTime(l){return new Date(l.updated*1000).toLocaleString("zh-CN",{hou
           <span class="tag" :class="{'amber':!done(l)}">{{labels[l.state]}}</span>
           <div class="actions"><button v-for="a in actions(l)" :key="a" :disabled="busy||!!error" class="btn btn-sm" :class="{'btn-blue':['direct','approve','receive','return','confirm'].includes(a)}" @click="act(l,a)">{{words[a]}}</button></div>
         </div>
-        <div v-if="!loans.length" class="blank">暂无{{history?"已结束":"进行中"}}的共享记录</div>
+        <div v-if="!loans.length&&records.length" class="blank">没有符合条件的共享记录<button class="link" @click="resetRecords">显示全部</button></div>
+        <div v-else-if="!loans.length" class="blank">暂无{{history?"已结束":"进行中"}}的共享记录</div>
       </div>
     </template>
     <p v-else-if="busy" class="blank">正在读取好友与共享记录…</p>
@@ -295,7 +318,7 @@ function loanTime(l){return new Date(l.updated*1000).toLocaleString("zh-CN",{hou
    <div class="modal-actions"><button class="btn" @click="direct=null">取消</button><button class="btn btn-blue" :disabled="busy||!!error" @click="run('direct',{id:direct.l.id,digest:direct.digest,mode:direct.mode},'已同意共享')">确认共享</button></div>
   </Modal>
   <Modal v-if="borrow" @close="!busy&&(borrow=null)">
-    <ShareForm :offer="borrow.o" :initial="state.borrowItem?.qty" :verify-fit="!!state.borrowItem" :busy="busy" @send="send" @close="borrow=null"/>
+    <ShareForm :offer="borrow.o" :binding="state.borrowItem&&borrow.o.fit?.rank===0?state.borrowBinding:null" :initial="state.borrowItem?.qty" :verify-fit="!!state.borrowItem" :busy="busy" @send="send" @close="borrow=null"/>
   </Modal>
   <Modal v-if="publishing" wide @close="publishing=false;selected=null">
     <div class="row-title"><h3>从库存转入共享箱</h3><button class="iconbtn" @click="publishing=false;selected=null">×</button></div>

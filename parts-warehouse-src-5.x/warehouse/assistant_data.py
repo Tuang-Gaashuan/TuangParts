@@ -1,7 +1,9 @@
 """仓库只读视图。返回值不含备注、原始表路径、用户配置或登录凭据。"""
 from collections import Counter
+import json
+import unicodedata
 from warehouse.inventory import OpError
-from warehouse import bom_lists, lookup, planning, studio, tables, workspace, withdraw_match
+from warehouse import bom_lists, lookup, planning, project_progress, studio, tables, workspace, withdraw_match
 from warehouse.util import identity, parse_qty, units
 
 
@@ -53,19 +55,25 @@ def search(root, q, limit=20, offset=0, locations=True):
 
 
 def projects(root):
-    return [dict(id=b["id"], name=clean(b["name"]), copies=b.get("copies", 1), rows=len(b["items"]))
-            for b in bom_lists._all_xlsx(root)]
+    return [dict(id=project_progress.lookup_id(b), name=clean(b["name"]), copies=b["copies"],
+                 rows=len(b["items"]), held=b["held"], projectId=b["projectId"], batchId=b["batchId"],
+                 remaining=b["remaining"], excelConflictCount=len((saved or {}).get("excelConflicts",[])))
+            for b,saved in project_progress.current(root,workspace.read(root))]
 
 
-def plan_result(root, b, copies=None, locations=True):
-    p = planning.plan(root, {**b, "copies": copies if copies is not None else b.get("copies", 1)})
+def plan_result(root, b, copies=None, locations=True, *, saved=None, data=None):
+    if copies is not None:
+        b = dict(b, copies=copies, simulation=True)
+    p = planning.plan(root,b,saved=saved,data=data)
     lines = []
     used=Counter()
     for pick in p["lines"]:
         used[(pick["sub"],tuple(pick["key"]))]+=pick["qty"]
-    for m in p["results"]:
+    for index,m in zip(p["rootIndices"],p["results"]):
         line = dict(**item_fields(m["item"]), required=m["need"], allocated=m["allocated"],
-                    missing=m["missing"], review=m["review"])
+                    friendQty=m["friendQty"], missing=m["missing"], review=m["review"],
+                    rootIndex=index, reviewReason=m.get("reviewReason",""),
+                    creditWarning=m.get("creditWarning",""))
         if m["missing"]:
             # 不复用本行或其他行已分配的库存。替代建议只显示同型号或标称值、同封装的候选。
             pkg=withdraw_match.normalized_package(m["item"].get("package"))
@@ -81,15 +89,60 @@ def plan_result(root, b, copies=None, locations=True):
         if locations:
             line["picks"] = [{k: x[k] for k in ("name", "sub", "qty", "location")} for x in m["picks"]]
         lines.append(line)
-    return dict(id=b.get("id", ""), name=clean(b.get("name")), kits=p["kits"], copies=p["copies"],
+    return dict(id=project_progress.lookup_id(p) if p["remaining"] else p["projectId"],
+                projectId=p["projectId"], batchId=p["batchId"], remaining=p["remaining"],
+                held=bool(b.get("held")), simulation=bool(b.get("simulation")),
+                name=clean(b.get("name")), kits=p["kits"], copies=p["copies"],
                 missingRows=p["missing_rows"], shortage=p["shortage"], lines=lines)
 
 
-def check_bom(root, ident, copies=None, locations=True):
-    b = next((x for x in bom_lists._all_xlsx(root) if x["id"] == ident), None)
-    if not b:
-        raise ValueError("未找到所选项目，请重新列出本机 BOM")
-    return plan_result(root, b, copies, locations)
+def check_bom(root, ident, copies=None, locations=True, remaining=None):
+    data = workspace.read(root)
+    b, saved = project_progress.choose(root,data,ident,copies,remaining)
+    return plan_result(root,b,locations=locations,saved=saved,data=data)
+
+
+def _material(item):
+    """与桌面采购来源一致，防止同一批次改行、换料后抵扣旧用途。"""
+    fields = [item.get(k) for k in ("name","brand","package","spec")] + [withdraw_match.item_code(item)]
+    return tuple(unicodedata.normalize("NFKC",str(v or "")).strip() for v in fields)
+
+
+def _listed(item, qty):
+    """只认购物车显式来源。混合来源中任何一条无效或越量，整行都不推测用途。"""
+    sources = item.get("sources")
+    counted = Counter()
+    if not isinstance(sources,list):
+        return counted
+    for source in sources:
+        if not isinstance(source,dict):
+            return Counter()
+        n = source.get("qty")
+        if type(n) is not int or not 0 < n <= qty:
+            return Counter()
+        qty -= n
+        material = None
+        if "material" in source:
+            try:
+                fields = json.loads(source["material"])
+            except (ValueError, TypeError, RecursionError):
+                return Counter()
+            if not isinstance(fields,list) or len(fields)!=5 or not all(isinstance(v,str) for v in fields):
+                return Counter()
+            material = tuple(fields)
+        if source.get("kind")=="bom":
+            batch, index = source.get("batchId"), source.get("rootIndex")
+            if not isinstance(batch,str) or not batch.strip() or type(index) is not int or index < 0:
+                return Counter()
+            counted[("bom",batch,index,material)] += n
+        elif source.get("kind")=="low":
+            key = source.get("lowKey")
+            if not isinstance(key,str) or not key.strip():
+                return Counter()
+            counted[("low",key,material)] += n
+        else:
+            return Counter()
+    return counted
 
 
 def demands(root):
@@ -97,6 +150,7 @@ def demands(root):
     from api.browse import _low
     aux = workspace.read(root)
     out, errors = [], []
+    listed = Counter()
     for item in aux.get("cart", []):
         if not isinstance(item, dict):
             continue
@@ -104,24 +158,34 @@ def demands(root):
             qty = units(item.get("qty"))
         except ValueError:
             qty = 0
-        out.append(dict(**item_fields(item), source="cart", qty=qty, label="采购清单"))
-    for b in bom_lists._all_xlsx(root):
+        counted = _listed(item,qty)
+        listed.update(counted)
+        out.append(dict(**item_fields(item), source="cart", qty=qty, label="采购清单",
+                        linkedQty=sum(counted.values())))
+    for b,saved in project_progress.current(root,aux):
         if not b.get("items"):
             continue
         try:
-            plan = plan_result(root, b, locations=False)
-            for m in plan["lines"]:
+            plan = plan_result(root,b,locations=False,saved=saved,data=aux)
+            for m, entry in zip(plan["lines"],b["items"]):
                 if m["missing"]:
-                    out.append(dict(**item_fields(m), source="bom", qty=m["missing"], label=clean(b["name"]),
-                                    project=b["id"], review=m["review"], alternatives=m.get("alternatives",[])))
+                    row = ("bom",plan["batchId"],m["rootIndex"])
+                    n = listed[row+(None,)] + listed[row+(_material(entry["item"]),)]
+                    out.append(dict(m, source="bom", qty=m["missing"], label=clean(b["name"]),
+                                    project=b["projectId"], projectId=b["projectId"], held=b["held"],
+                                    remaining=plan["remaining"], batchId=plan["batchId"],
+                                    listedQty=n, unlistedQty=max(0,m["missing"]-n)))
         except (OpError, ValueError, TypeError, KeyError, ArithmeticError, IndexError, RuntimeError):
-            errors.append(clean(b["name"]))
+            errors.append(clean(b["name"]) + ("（Excel 存在差异）" if (saved or {}).get("excelConflicts") else ""))
     for item in _low(root, 10):
-        out.append(dict(**item_fields(item), source="low", qty=max(0,item["threshold"]-item["qty"]),
+        n = listed[("low",item["lowKey"],None)] + listed[("low",item["lowKey"],_material(item))]
+        qty = max(0,item["threshold"]-item["qty"])
+        out.append(dict(**item_fields(item), source="low", qty=qty, lowKey=item["lowKey"],
+                        listedQty=n, unlistedQty=max(0,qty-n),
                         label="常备料" if item["pinned"] else "补货建议", pinned=item["pinned"],
                         threshold=item["threshold"], onHand=item["qty"]))
     return dict(items=out, errors=errors, counts=dict(Counter(x["source"] for x in out)),
-                note="每个项目独立试算。采购清单、BOM 缺口和补货建议可能重复，请勿直接相加。")
+                note="每批独立试算，可用库存可能重复。已列仅计明确关联的采购量，未到货仍算缺料。采购、BOM 与补货请勿直接相加。")
 
 
 def candidates(base, need, limit=8):

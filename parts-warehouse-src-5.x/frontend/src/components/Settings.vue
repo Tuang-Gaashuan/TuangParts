@@ -6,6 +6,7 @@ import { state, toast, ask, changed,setProfile } from "../state.js";
 import { THEMES, ACCENTS, COMBOS, FONT_NAMES, HEADING_NAMES, applyLook, bgImage, hexToRgb, relLuminance } from "../theme.js";
 import {flushCart} from "../flows.js";
 import Modal from "./Modal.vue";
+import WarehouseSource from "./WarehouseSource.vue";
 
 const emit = defineEmits(["close", "saved"]);
 const TABS = [["path", "数据路径", "folder"], ["ai", "AI 设置", "robot"], ["ui", "外观", "palette"], ["data", "数据管理", "database"], ["about", "关于与更新", "info"]];
@@ -24,6 +25,14 @@ const tab = ref(state.settingsTab||"path");
 state.settingsTab="path";
 const s = computed(() => state.settings || {});
 const report=ref(null);
+const showLocal=ref(false), copyError=ref("");
+const hasData=computed(()=>stat.value&&(stat.value.kinds||stat.value.uncat||stat.value.bom_lists||stat.value.has_activity));
+const targetName=computed(()=>{
+  const u=state.user;
+  if(!u)return "游客仓库";
+  const type=u.primary?"站主原仓库":u.remote?"个人仓库":"仅本机";
+  return [type,"@"+u.handle,u.server,u.offline?"离线访问":""].filter(Boolean).join(" · ");
+});
 const point=ref(""), restore=ref(null);
 const columns={rows:"库存行",unclassified:"未分类",boms:"BOM",holds:"预留项目",cart:"采购行",receipts:"实收行",ledger:"账本"};
 async function savePoint(){
@@ -156,6 +165,7 @@ async function exportPack() {
   } catch { /* 已提示 */ } finally { busy.value = false; }
 }
 async function importPack(e) {
+  showLocal.value=false;copyError.value="";
   const f = e.target.files[0];
   e.target.value = "";
   if(!f)return;
@@ -165,22 +175,29 @@ async function importPack(e) {
     report.value={...r,f};
   }catch{}finally{busy.value=false}
 }
-async function guestPreview(){
-  busy.value=true;report.value=null;
+async function copyPreview(login){
+  if(busy.value)return;
+  const kind=login?"local-account":"guest";
+  busy.value=true;report.value=null;copyError.value="";showLocal.value=!!login;
   try{
-    const r=await post("/api/data/guest",{preview:true});
-    report.value={...r,f:{name:"本机游客仓库"},guest:true};
-  }catch{}finally{busy.value=false}
+    const r=await post("/api/data/"+kind,{...login,preview:true},{quiet:true});
+    const name=login?"仅本机 · @"+r.source.handle:"本机游客仓库";
+    report.value={...r,f:{name},kind};
+    showLocal.value=false;
+  }catch(e){copyError.value=e.message;await loadStat();if(hasData.value)showLocal.value=false}finally{busy.value=false}
 }
 async function confirmPack(){
-  const {f,digest,changes,guest}=report.value;
-  const prompt=guest?"将游客库存和 BOM 复制到当前空账号仓库？游客原件保留，两份库存独立变化，请只选一份作为日常仓库。":"导入「"+f.name+"」？同库位、同身份的 "+changes.length+" 行会按包内快照覆盖。包外物料会保留。";
-  if(!await ask(prompt,{okText:"确认导入"}))return;
+  if(busy.value||!report.value)return;
+  const {f,digest,changes,kind}=report.value;
+  const prompt=kind?"从「"+f.name+"」复制库存、未分类和 BOM 到「"+targetName.value+"」？原仓保留，两边独立变化，请只选一份作为日常仓库。":"导入「"+f.name+"」？同库位、同身份的 "+changes.length+" 行会按包内快照覆盖。包外物料会保留。";
+  if(!await ask(prompt,{okText:kind?"确认复制":"确认导入"}))return;
   busy.value=true;
   try{
-    const r=guest?await post("/api/data/guest",{digest}):await upload("/api/data/import",{file:f},{digest});
+    const r=kind?await post("/api/data/"+kind,{digest},{quiet:true}):await upload("/api/data/import",{file:f},{digest});
     report.value=null;toast(r.message||"已导入");changed();loadStat();
-  }catch{}finally{busy.value=false}
+  }catch(e){
+    if(kind){report.value=null;copyError.value=e.message;loadStat()}
+  }finally{busy.value=false}
 }
 const CLEAR = {
   records: ["清空账本", "账本归档到 data/backups 后清空，之前的操作不能再撤回。"],
@@ -350,23 +367,41 @@ onMounted(async () => {
         </div>
 
         <div v-else-if="tab === 'data'">
+          <b class="copy-address">当前仓库 · {{targetName}}</b>
           <p v-if="stat" class="hint">{{ stat.subs }} 张表 · {{ stat.kinds }} 条库存 · 未分类 {{ stat.uncat }} · BOM 清单 {{ stat.bom_lists }} · 账本 {{ stat.ledger }} 条</p>
           <div class="data-clear-group">
             <div class="panel-title">库存与 BOM 数据包</div>
             <p class="hint">用于在 4.x、5.x 或不同本机仓库之间迁移。仅包含库存、未分类和 BOM，不含账号、共享记录、预留、收货及账本。完整备份需退出程序后另存整个数据目录。</p>
-            <div class="theme-actions">
-              <button v-if="state.user&&!state.user.primary" class="btn" :disabled="busy" @click="guestPreview">从游客仓库复制</button>
+            <p v-if="state.user&&!state.user.primary&&hasData" class="hint">当前仓库已有数据。请先在原仓库导出数据包，回到这里导入并核对覆盖明细。</p>
+            <div v-else-if="state.user&&!state.user.primary&&!report&&!showLocal" class="theme-actions">
+              <button class="btn" :disabled="busy" @click="copyPreview()">从游客仓库复制</button>
+              <button v-if="state.user.remote&&!state.user.offline" class="btn" :disabled="busy" @click="showLocal=true;report=null;copyError=''">从旧本机账号复制</button>
+            </div>
+            <WarehouseSource v-if="showLocal&&!hasData" :busy="busy" @preview="copyPreview" @cancel="showLocal=false;copyError=''"/>
+            <p v-if="copyError" role="alert" class="bad">{{copyError}}</p>
+            <div v-if="!showLocal&&!report" class="theme-actions">
               <button class="btn btn-blue" type="button" :disabled="busy" @click="exportPack"><svg class="ic" aria-hidden="true"><use href="#i-download" /></svg> 导出数据包</button>
               <label class="btn btn-ghost"><svg class="ic" aria-hidden="true"><use href="#i-upload" /></svg> 导入数据包<input type="file" :disabled="busy" accept=".zip" hidden @change="importPack"></label>
             </div>
             <div v-if="report" class="sheet">
               <b>导入预览 · {{report.f.name}}</b>
-              <p v-if="report.guest" class="hint">仅复制库存及 BOM 到空账号仓库。游客原件保留，后续互不联动。</p>
-              <p v-if="report.guest_held" class="warn">游客仓库存在预留，复制后需在账号中重新预留。请勿把同一批实物在两边重复领用。</p>
-              <p>库存 {{report.items}} 行，覆盖变化 {{report.changes.length}} 行，新增 BOM {{report.bom_lists}} 份，同 ID 跳过 {{report.bom_lists_skipped}} 份。</p>
+              <template v-if="report.kind">
+                <p class="copy-address">复制到 {{targetName}}</p>
+                <table class="copy-counts">
+                  <thead><tr><th>仓库</th><th>库存行</th><th>未分类</th><th>BOM</th></tr></thead>
+                  <tbody>
+                    <tr><th>原仓库</th><td>{{report.source.kinds}}</td><td>{{report.source.uncat}}</td><td>{{report.source.bom_lists}}</td></tr>
+                    <tr><th>当前仓库</th><td>{{report.target.kinds}}</td><td>{{report.target.uncat}}</td><td>{{report.target.bom_lists}}</td></tr>
+                  </tbody>
+                </table>
+                <p>覆盖 {{report.changes.length}} 行。原仓库保留，后续互不联动。预览在 5 分钟内有效。</p>
+                <p class="hint">不会复制账号、好友与共享记录、常备料阈值、项目预留与待补领、采购与收货、账本。复制后按当前账号的授权同步库存。</p>
+                <p v-if="report.source.holds||report.source.shares" class="warn">原仓有 {{report.source.holds}} 个预留项目、{{report.source.shares}} 条共享箱记录。请重新核对预留，共享箱物料仍在原仓取回，避免重复领用。</p>
+              </template>
+              <p v-else>库存 {{report.items}} 行，覆盖变化 {{report.changes.length}} 行，新增 BOM {{report.bom_lists}} 份，同 ID 跳过 {{report.bom_lists_skipped}} 份。</p>
               <details v-if="report.changes.length" open><summary>覆盖明细</summary><div class="preview-list"><p v-for="(c,i) in report.changes" :key="i">{{c.sub}} · {{c.name}} · {{c.location||"无库位"}} · {{c.before}} → {{c.after}}</p></div></details>
               <details v-if="report.skipped.length"><summary>跳过的文件（{{report.skipped.length}}）</summary><div class="preview-list"><p v-for="s in report.skipped" :key="s">{{s}}</p></div></details>
-              <div class="modal-actions"><button class="btn" @click="report=null">取消</button><button class="btn btn-blue" :disabled="busy" @click="confirmPack">导入当前仓库</button></div>
+              <div class="modal-actions"><button class="btn" :disabled="busy" @click="report=null">取消</button><button class="btn btn-blue" :disabled="busy" @click="confirmPack">{{report.kind?"复制到当前仓库":"导入当前仓库"}}</button></div>
             </div>
           </div>
           <div class="data-clear-group">
@@ -420,3 +455,12 @@ onMounted(async () => {
     </div>
   </Modal>
 </template>
+<style scoped>
+.copy-address { overflow-wrap: anywhere; }
+.copy-counts { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.copy-counts th, .copy-counts td { padding: 6px 3px; text-align: right; border-bottom: var(--separator); }
+.copy-counts th:first-child { text-align: left; }
+@media(max-width:640px) {
+  .settings-rail { flex-shrink: 0; }
+}
+</style>

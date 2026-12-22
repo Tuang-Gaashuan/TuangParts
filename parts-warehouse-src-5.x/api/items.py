@@ -32,7 +32,8 @@ def add():
 def update():
     b = body()
     op = Op(ctx().data_dir, "调整", b.get("reason") or "修改字段", "manual")
-    op.update(b.get("sub", ""), b.get("key") or [], b.get("fields") or {}, merge=bool(b.get("merge")))
+    op.update(b.get("sub", ""), b.get("key") or [], b.get("fields") or {}, merge=bool(b.get("merge")),
+              move_staple=b.get("moveStaple") is not False)
     return _done(op)
 
 
@@ -50,7 +51,8 @@ def move():
     b = body()
     op = Op(ctx().data_dir, "移动", b.get("reason") or f"移到「{b.get('dst', '')}」", "manual")
     for k in _keys(b):
-        op.move(b.get("src", ""), k, b.get("dst", ""), b.get("fields") or None)
+        op.move(b.get("src", ""), k, b.get("dst", ""), b.get("fields") or None,
+                move_staple=b.get("moveStaple") is not False)
     return _done(op)
 
 

@@ -21,6 +21,17 @@ def addresses():
     return valid+["127.0.0.1"]
 
 
+def _serve_local(server):
+    # 本地共享站独占事件循环。空闲客户端可能没有读取 TLS 关闭通知，
+    # 给握手收尾留一秒，正常业务请求仍有完整的优雅停止时间。
+    import asyncio
+    from functools import partial
+    with asyncio.Runner() as runner:
+        loop = runner.get_loop()
+        loop.create_server = partial(loop.create_server, ssl_shutdown_timeout=1.0)
+        runner.run(server.serve())
+
+
 class Controller:
     def __init__(self,folder):
         self._folder=Path(folder).resolve()
@@ -57,7 +68,7 @@ class Controller:
                     http="h11",ws="none",lifespan="off",ssl_certfile=str(cert),ssl_keyfile=str(key),
                     proxy_headers=False,access_log=False,log_level="warning",timeout_graceful_shutdown=4)
                 self._server=uvicorn.Server(cfg)
-                self._thread=threading.Thread(target=self._server.run,name="friends-hub",daemon=True)
+                self._thread=threading.Thread(target=_serve_local,args=(self._server,),name="friends-hub",daemon=True)
                 self._thread.start()
                 deadline=time.monotonic()+12
                 while time.monotonic()<deadline and self._thread.is_alive() and not self._server.started:

@@ -14,8 +14,7 @@ export const quantity = v => /^[1-9]\d{0,7}$/.test(String(v));
 export const number = v => Number(v || 0).toLocaleString("zh-CN");
 export const stamp = t => String(t || "").replace("T"," ").slice(0,16);
 export const partText = it => [it.brand, it.package, it.spec].filter(Boolean).join(" · ");
-// 编码统一由后端 item_code 识别。保留用户主动清空的值，不再从封装或型号中截取。
-const codeFrom = it => String(it.code || "").normalize("NFKC").trim().toUpperCase();
+import {previewCart} from "./cartSources.js";
 export const localTime=t=>t?new Date(t*1000).toLocaleString("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}):"";
 let refresh = 0, expiry, running = 0, lastPickup = "", loading, warmed = -1;
 export async function pollSocial(){
@@ -82,7 +81,14 @@ export function actionsCount() {
 }
 export async function openBom(b, copies) {
   try {
-    const {item,hold}=await get("/api/boms/get",{id:b.id});
+    if(b.remaining){
+      const {remaining}=await get("/api/boms");
+      const task=remaining[b.remaining];
+      if(!task)return toast("这笔补领已处理，请重新盘点","error");
+      go("outbound",{bom:{...task,id:"",remaining:b.remaining,copies:1}});
+      return;
+    }
+    const {item,hold}=await get("/api/boms/get",{id:b.id||b.projectId});
     go("outbound",{bom:{...item,items:hold?.items||item.items, copies:hold?.copies||copies||item.copies||1,held:!!hold}});
   } catch {}
 }
@@ -143,17 +149,21 @@ export async function flushCart() {
 }
 export async function appendCart(rows, label="") {
   const pv=state.profileVersion;
-  if(!rows.length||!await loadCart()||pv!==state.profileVersion) return;
-  if(!await ask("将 "+rows.length+" 行加入采购清单？已有 "+state.cart.length+" 行会保留。同一型号、品牌、封装、规格和编码的数量会相加。",{okText:"加入采购"})) return;
-  if(!await flushCart()||pv!==state.profileVersion) return;
-  const key=r=>JSON.stringify([r.name,r.brand||"",r.package||"",r.spec||"",codeFrom(r)]);
-  for(const r of rows) {
-    const old=state.cart.find(x=>key(x)===key(r) && quantity(x.qty));
-    if (old) old.qty=Number(old.qty)+Number(r.qty);
-    else state.cart.push({name:r.name,brand:r.brand||"",package:r.package||"",spec:r.spec||"",qty:Number(r.qty),code:codeFrom(r)});
-  }
-  state.cartLabel=label;
-  markCart();
+  if(!rows.length||!await loadCart()||!await flushCart()||pv!==state.profileVersion) return;
+  const snapshot=JSON.stringify(state.cart);
+  let next;
+  try {next=previewCart(state.cart,rows,label)}
+  catch(e){return toast(e.message,"error")}
+  const {added,removed,updated,replaced}=next;
+  const text="将 "+rows.length+" 行加入采购清单？本次新增 "+added+" 件，减少 "+removed+" 件。"+
+    (updated?"\n已有 "+updated+" 行来自同一需求，按本次缺口更新。":"")+
+    (replaced?"\n其中 "+replaced+" 行物料已变化，将移除原需求并重新匹配。":"")+
+    "\n其他来源和手工数量保留。";
+  if(!await ask(text,{okText:"加入采购"})||pv!==state.profileVersion)return;
+  if(snapshot!==JSON.stringify(state.cart))return toast("清单已变更，请重新核对","error");
+  state.cart=next.items;
+  state.cartLabel=label||"临时需求";
+  if(snapshot!==JSON.stringify(next.items))markCart();
   go("purchase");
   if(await flushCart()) toast("已保存到采购清单");
 }

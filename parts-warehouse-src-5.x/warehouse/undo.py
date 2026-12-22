@@ -55,6 +55,21 @@ def _reverse(rows: list, d: dict, msgs: list) -> None:
         del rows[i]
 
 
+def _reverse_staples(op, flags):
+    change = flags.get("staples")
+    if not change:
+        return
+    entries = op.aux().setdefault("staples", {})
+    if any(entries.get(slot) != expected for slot, expected in change["after"].items()):
+        raise OpError("常备下限已被重新设置，请先核对原位置和目标位置")
+    for slot, previous in change["before"].items():
+        if previous is None:
+            entries.pop(slot, None)
+        else:
+            entries[slot] = previous
+    op.flags["staples"] = {"before": change["after"], "after": change["before"]}
+
+
 def undo(data_dir: str, rec_id: str, idx=None) -> dict:
     rec = ledger.get(data_dir, rec_id)
     if not rec:
@@ -71,6 +86,11 @@ def undo(data_dir: str, rec_id: str, idx=None) -> dict:
     flags = rec.get("flags") or {}
     if flags.get("linked") and len(todo) != len(dets):
         raise OpError("关联操作必须整笔撤回")
+    _reverse_staples(op, flags)
+    if flags.get("friendUsed") or flags.get("batchChange") or flags.get("closedDraft"):
+        from warehouse import project_credit
+        if len(todo) == len(dets):
+            project_credit.reverse(op, flags)
     if flags.get("hold_before"):
         from warehouse import bom_lists
         holds = op.aux().setdefault("holds",{})
@@ -78,7 +98,7 @@ def undo(data_dir: str, rec_id: str, idx=None) -> dict:
             saved = bom_lists.get_list(data_dir,pid)
             if pid in holds:
                 raise OpError("已有新预留，请先释放再撤回")
-            if saved and saved["items"]==previous["items"]:
+            if saved and not saved.get("excelConflicts") and saved["items"]==previous["items"]:
                 holds[pid]=previous
             else:
                 raise OpError("原预留项目已更改，无法还原预留，请核对后手动入库")
@@ -106,11 +126,11 @@ def undo(data_dir: str, rec_id: str, idx=None) -> dict:
             op.files[saved["_path"]] = None
     msgs: list = []
     for i in todo:
-        if dets[i]["kind"] != "bom":
+        if dets[i]["kind"] not in ("bom", "friend"):
             _reverse(op.rows(dets[i]["table"]), dets[i], msgs)
     if msgs and (flags.get("linked") or rec.get("action") == "移动" or rec.get("source") == "pack"):
         raise OpError("后续操作已改变库存，无法完整撤回：" + "，".join(msgs))
-    if not msgs and not flags.get("hold_before") and not flags.get("arrivals") and not flags.get("bom_added") and not flags.get("receipts") and not flags.get("remaining") and not flags.get("pending_before"):
+    if not msgs and not flags.get("friendUsed") and not flags.get("hold_before") and not flags.get("arrivals") and not flags.get("bom_added") and not flags.get("receipts") and not flags.get("remaining") and not flags.get("pending_before"):
         op.flags["can_restore"] = True
     new = op.commit()
     left = len(dets) - sum(d["undone"] for d in dets) - len(todo)
@@ -123,6 +143,9 @@ def restore(data_dir, rec_id):
         raise OpError("该记录不可取消撤回")
     op = Op(data_dir, "取消撤回", rec["reason"], "restore")
     op.flags = {"restored": rec_id, "locked": True}
+    from warehouse import project_credit
+    project_credit.redo(op, rec.get("flags") or {})
+    _reverse_staples(op, rec.get("flags") or {})
     for d in rec["details"]:
         rows = op.rows(d["table"])
         if d["after"] and d["after"] not in rows:

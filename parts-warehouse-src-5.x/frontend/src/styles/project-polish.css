@@ -1,0 +1,169 @@
+/* 备料三页沿用当前主题、字号和表格。窄栏按实际可用宽度切换。 */
+:is(.project-list,.project-sheet,.assistant-page) .batch-ref {
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  color:var(--text-2);
+}
+:is(.project-list,.project-sheet,.assistant-page) :is(button,input,select):focus-visible {
+  outline:2px solid var(--accent);
+  outline-offset:2px;
+}
+:is(.project-list,.project-sheet) input[aria-invalid=true] {
+  border-color:var(--danger);
+  background:var(--danger-soft);
+}
+.project-list,.project-sheet,.assistant-page .needs-body {container-type:inline-size}
+.project-list .project-search {width:clamp(175px,18vw,285px)}
+.project-list .project-pending .line {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) max-content max-content;
+  gap:20px;
+}
+.project-list .project-pending .line>div {overflow-wrap:anywhere}
+.project-pending .pending-total {text-align:right;color:var(--warn)}
+.project-pending .btn {color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
+.project-list .project-table td:first-child {width:37%;min-width:140px}
+.project-list .project-table .strong {max-width:100%;word-break:normal;overflow-wrap:anywhere}
+.project-list .project-table .actions {flex-wrap:nowrap;gap:6px}
+.project-list .project-table tr:is(:hover,:focus-within)>td {background:var(--row-hover)}
+.project-list .project-table small {overflow-wrap:anywhere;max-width:42ch}
+
+.project-sheet .project-fields>.grow {overflow-wrap:anywhere}
+.project-sheet .project-fields>strong {font-size:calc(17px * var(--scale));line-height:1.5}
+.project-sheet .plan-progress {margin-top:16px}
+.project-sheet .plan-totals {
+  display:flex;align-items:baseline;flex-wrap:wrap;
+  gap:6px 18px;
+  font-size:var(--fs-sm);
+  font-variant-numeric:tabular-nums;
+}
+.project-sheet .plan-local,.project-sheet .plan-friend {display:inline-flex;gap:7px;align-items:center}
+.project-sheet .plan-local::before,.project-sheet .plan-friend::before {
+  content:"";width:8px;height:8px;border-radius:2px;background:var(--positive);
+}
+.project-sheet .plan-friend::before,.project-sheet .plan-track>span+span {background:var(--info)}
+.project-sheet .plan-track {
+  display:flex;overflow:hidden;
+  height:5px;border-radius:3px;margin-top:11px;
+  background:var(--warn);
+}
+.project-sheet .plan-track>span {background:var(--positive)}
+.project-sheet .project-actions {margin:18px 0 12px;gap:8px}
+.project-sheet .project-actions>b {margin-right:7px}
+.project-sheet .plan-reason {font-size:var(--fs-xs);color:var(--text-2);margin:0 0 12px;text-align:right}
+.project-sheet .bom-table td:first-child {max-width:270px;overflow-wrap:anywhere}
+.project-sheet .bom-table td:nth-child(2) {white-space:normal;overflow-wrap:anywhere;max-width:140px}
+.project-sheet .bom-table td .actions {gap:8px;flex-wrap:wrap}
+.project-sheet .bom-table td:nth-child(5) {max-width:330px}
+.project-sheet .bom-table td:nth-child(5) small {max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.project-sheet .bom-table .project-short td:first-child {box-shadow:inset 3px 0 var(--warn)}
+.project-sheet .bom-table tr:focus-within td {background:var(--row-hover)}
+.project-sheet .bom-table tr {scroll-margin-top:56px}
+.project-sheet .bom-table select {text-overflow:ellipsis}
+.project-sheet .bom-table td.numeric {font-weight:550}
+.project-sheet .table-wrap:has(.bom-table) {max-height:none}
+
+.assistant-page .need-filter,.assistant-page .need-batch {display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.assistant-page .need-filter {margin:14px 0 16px;justify-content:space-between}
+.assistant-page .need-filter .deal-caption {margin:0}
+.assistant-page .need-filter select {width:clamp(154px,32%,300px);font-size:var(--fs-sm);text-overflow:ellipsis}
+.assistant-page .need-batch {
+  padding:10px 13px;
+  font-size:var(--fs-sm);
+  background:var(--surface-3);
+  border-radius:6px;
+  margin-top:14px;
+}
+.assistant-page .need-batch b {min-width:0;overflow-wrap:anywhere}
+.assistant-page .need-batch .link {margin-left:auto}
+.assistant-page .need-row {padding:13px;display:grid;grid-template-columns:minmax(0,1fr) minmax(100px,24%) max-content}
+.assistant-page .need-row:has(+.need-batch) {border-bottom:0}
+.assistant-page .need-row .need-qty {max-width:none;min-width:0}
+.assistant-page .need-row :is(b,small) {white-space:normal;overflow-wrap:anywhere}
+.assistant-page .need-row .need-act {justify-content:flex-end}
+.assistant-page .need-act .link {min-width:3.5em;text-align:center}
+.assistant-page .need-row:is(:hover,:focus-within) {background:var(--row-hover)}
+.assistant-page .compare-row {flex-wrap:wrap}
+.assistant-page .compare-row>div:first-child {min-width:min(180px,100%)}
+
+@container (max-width:900px) {
+  .project-list .project-table :is(td,th),.project-sheet .bom-table :is(td,th) {padding-inline:8px}
+  .project-list .project-table td:first-child {width:auto}
+  .project-sheet .bom-table select {width:180px}
+  .project-sheet .bom-table td.wrap {min-width:90px}
+  .project-sheet .bom-table td .actions {gap:5px}
+  .project-sheet .bom-table input.short {width:64px}
+}
+@container (max-width:760px) {
+  .project-list .project-table,.project-list .project-table tbody {display:block;width:100%;min-width:0}
+  .project-list .project-table thead {display:none}
+  .project-list .project-table tr {
+    display:grid;
+    grid-template-columns:auto auto minmax(0,1fr);
+    align-items:center;
+    gap:10px 18px;
+    padding:16px;
+    border-top:var(--separator);
+  }
+  .project-list .project-table tr td {
+    display:flex;align-items:center;gap:6px;
+    padding:0;border:0;
+    width:auto;min-width:0;
+    white-space:normal;flex-wrap:wrap;
+  }
+  .project-list .project-table td[data-caption]::before {
+    content:attr(data-caption);color:var(--text-3);font-size:var(--fs-xs);
+  }
+  .project-list .project-table tr td:first-child {grid-column:1/-1;display:block}
+  .project-list .project-table tr td:nth-child(5) {grid-column:1/3}
+  .project-list .project-table tr td:last-child {justify-content:flex-end}
+  .project-list .project-table tr:is(:hover,:focus-within) td {background:none}
+  .project-list .project-table tr:focus-within {background:var(--row-hover)}
+  .project-sheet .project-fields>.grow {flex:1 1 100%;width:100%}
+  .project-sheet .plan-reason {text-align:left}
+  .project-sheet .project-actions .spacer,.project-sheet .plan-totals .spacer {display:none}
+  .project-sheet .project-actions,.project-sheet .project-fields {gap:10px 8px}
+  .project-sheet .project-actions .inline {margin-right:auto}
+  .project-sheet .bom-table .project-short td:first-child {box-shadow:none}
+  .project-sheet .bom-table .project-short {box-shadow:inset 3px 0 var(--warn)}
+  .page .project-sheet .bom-table,.page .project-sheet .bom-table tbody {display:block;width:100%;min-width:0}
+  .page .project-sheet .bom-table thead {display:none}
+  .page .project-sheet .bom-table tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;padding:15px}
+  .page .project-sheet .bom-table tr+tr {border-top:var(--separator)}
+  .page .project-sheet .bom-table tr td {
+    display:flex;align-items:center;gap:6px;
+    white-space:normal;flex-wrap:wrap;
+    padding:0;width:100%;min-width:0;max-width:none;
+    border:0;overflow-wrap:anywhere;
+  }
+  .page .project-sheet .bom-table tr td::before {content:attr(data-caption);font-size:var(--fs-xs);color:var(--text-3)}
+  .page .project-sheet .bom-table td:is(:first-child,:nth-child(2),:nth-child(5),:last-child) {grid-column:1/-1}
+  .page .project-sheet .bom-table td:is(:nth-child(5),:last-child)::before {display:none}
+  .page .project-sheet .bom-table select {min-width:0;width:100%}
+  .page .project-sheet .bom-table td:last-child .actions {width:100%;justify-content:flex-end}
+}
+@container (max-width:510px) {
+  .project-list .page-title .actions {width:100%}
+  .project-list .project-search {min-width:0;width:0;flex:1}
+  .project-list .project-pending .line {grid-template-columns:minmax(0,1fr) max-content;gap:10px}
+  .project-list .project-pending .line>div:first-child {grid-column:1/-1}
+  .project-list .project-pending .pending-total {display:flex;gap:10px;align-items:baseline}
+  .project-list .project-table tr {gap:9px 14px;grid-template-columns:auto minmax(0,1fr)}
+  .project-list .project-table tr td:nth-child(4) {grid-column:1/-1}
+  .project-list .project-table tr td:nth-child(5) {grid-column:auto;gap:4px}
+  .project-list .project-table tr td:nth-child(5) input {width:62px}
+  .project-list .project-table .actions {gap:2px}
+  .project-list .project-table .btn {padding-inline:8px}
+  .project-sheet .plan-totals {gap:6px 12px}
+  .project-sheet .project-fields .btn {padding-inline:10px}
+  .project-sheet .project-fields .inline {width:100%;justify-content:space-between}
+  .project-sheet .project-actions .btn {padding-inline:8px}
+  .assistant-page .need-row {grid-template-columns:minmax(0,1fr) minmax(92px,34%);padding:12px 4px;gap:8px}
+  .assistant-page .need-act {grid-column:1/-1}
+  .assistant-page .need-filter select {width:100%}
+  .assistant-page .need-batch b {width:100%}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .project-sheet .plan-track>span {transition:width 140ms ease-out}
+  .assistant-page .need-row,.project-list .project-table td {transition:background-color 100ms ease-out}
+}

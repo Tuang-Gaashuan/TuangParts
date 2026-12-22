@@ -1,7 +1,7 @@
 from flask import Blueprint
 import uuid
 from api import ctx, body, ok, arg
-from warehouse import studio, workspace, tables, category_match, brands
+from warehouse import studio, workspace, transaction, tables, category_match, brands
 from warehouse.inventory import Op
 from warehouse.util import units
 
@@ -45,10 +45,25 @@ def stage():
 @bp.post("/api/studio/read")
 def read():
     c = ctx()
-    result = studio.transfer(studio.home(c),body())
+    req = body()
+    project = str(req.get("id") or "")
+    with transaction.local(c.data_dir):
+        previous = workspace.read(c.data_dir).get("sheetChanges", {}).get(project)
+    result = studio.transfer(studio.home(c), req)
+    if result["project"] != project:
+        raise ValueError("工作台返回的项目不符，请重新读取")
     if not result["items"]:
         raise ValueError("该项目尚无已应用的物料，请在 PartsStudio 确认方案后再读取")
-    data = workspace.read(c.data_dir)
+    with transaction.local(c.data_dir):
+        data = workspace.read(c.data_dir)
+        changes = data.setdefault("sheetChanges", {})
+        if changes.get(project) != previous:
+            raise ValueError("收货清单已在其他窗口更新，请重新读取")
+        changes[project] = uuid.uuid4().hex
+        return _save_sheet(c, data, result)
+
+
+def _save_sheet(c, data, result):
     receipts = data.setdefault("arrivals",{})
     expected = data.setdefault("expected",{})
     sheet = uuid.uuid4().hex
@@ -70,11 +85,19 @@ def read():
 
 @bp.post("/api/studio/receive")
 def receive():
-    op = Op(ctx().data_dir,"入库","PartsStudio 实收","studio")
-    data = op.aux()
-    arrivals = data.setdefault("arrivals",{})
-    additions = {}
-    req = body()
+    c, req = ctx(), body()
+    with transaction.local(c.data_dir):
+        sheet = _sheet(workspace.read(c.data_dir), req)
+    studio.validate_version(studio.home(c), str(req.get("project") or ""), sheet["version"])
+    with transaction.local(c.data_dir):
+        op = Op(c.data_dir, "入库", "PartsStudio 实收", "studio")
+        data = op.aux()
+        if _sheet(data, req) != sheet:
+            raise ValueError("收货表已过期，请重新读取项目")
+        return _receive(op, data, req, sheet)
+
+
+def _sheet(data, req):
     req_id = str(req.get("request_id",""))
     if not req_id or req_id in data.setdefault("received_requests",{}):
         raise ValueError("缺少或重复的收货请求，请重新读取项目")
@@ -82,7 +105,13 @@ def receive():
     sheet = data.get("sheets",{}).get(project)
     if not sheet or sheet["id"]!=req.get("sheet"):
         raise ValueError("收货表已过期，请重新读取项目")
-    studio.validate_version(studio.home(ctx()),project,sheet["version"])
+    return sheet
+
+
+def _receive(op, data, req, sheet):
+    arrivals = data.setdefault("arrivals", {})
+    additions = {}
+    req_id, project = str(req["request_id"]), str(req["project"])
     for line in req.get("items",[]):
         key = line["receipt"]
         rec = data.get("expected",{}).get(key)
@@ -103,6 +132,7 @@ def receive():
         raise ValueError("请填写本次实收数量")
     data["received_requests"][req_id] = True
     del data["sheets"][project]
+    data.setdefault("sheetChanges", {})[project] = uuid.uuid4().hex
     op.flags.update(arrivals=additions,linked=True)
     record = op.commit()
     brands.invalidate(ctx().data_dir)

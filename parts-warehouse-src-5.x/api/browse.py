@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """只读浏览：分类、元件表、搜索、低库存、首页、品牌库。"""
 import os
-import hashlib
-import json
 from collections import Counter
 from datetime import datetime
 
@@ -13,6 +11,7 @@ from warehouse import brands, config, ledger, tables, workspace, shared_view
 from warehouse.tables import UNCAT
 from warehouse.util import identity, parse_qty, units
 from warehouse.withdraw_match import item_code
+from warehouse.workspace import staple_slot as _slot
 
 bp = Blueprint("browse", __name__)
 
@@ -31,10 +30,6 @@ def _items(sub: str, rows: list) -> list:
     dup = Counter(identity(r) for r in rows)
     return [{**tables.item_from_row(sub, r), "sub": sub, "key": list(identity(r)), "dup": dup[identity(r)] > 1}
             for r in rows]
-
-
-def _slot(sub, key):
-    return hashlib.sha256(json.dumps([sub,list(key)],ensure_ascii=False).encode()).hexdigest()
 
 
 def _scope():
@@ -96,6 +91,7 @@ def _low(data_dir: str, threshold: int, *, pinned=False) -> list:
                     "location":key[4] if len(key)>4 else "","cat":_cat_name(record["sub"]),"pinned":True})
     for it in out:
         it["code"] = item_code(it)
+        it["lowKey"] = _slot(it["sub"], it["key"])
     return sorted(out, key=lambda x: x["qty"])
 
 

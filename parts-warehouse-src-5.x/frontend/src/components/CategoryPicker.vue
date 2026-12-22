@@ -11,7 +11,8 @@ function expand(){const el=list.value;if(el&&el.scrollTop+el.clientHeight>el.scr
 const clean=v=>String(v||"").normalize("NFKC").toLowerCase().replace(/[\s/，、()（）_.-]/g,"")
 const groups=computed(()=>[...new Set(options.value.map(x=>x.group))])
 const memory=()=>"recent_categories_"+(state.user?.primary||!state.user?"main":state.user.id)
-let timer,seq=0
+let timer,seq=0,session=0
+const failure=ref("")
 const sorted=computed(()=>{
  const query=clean(q.value)
  const key=clean(model.value)
@@ -44,19 +45,24 @@ const sorted=computed(()=>{
  return matches.sort((a,b)=>b.score-a.score)
 })
 async function show(){
+ const id=++session
+ options.value=[];failure.value=""
  open.value=true;busy.value=true;q.value="";group.value="";index.value=0;remote.value=[]
  try{last.value=JSON.parse(uiGet(memory(),"[]"));if(!Array.isArray(last.value))last.value=[]}catch{last.value=[]}
  hints.value=props.item?.suggestions||props.item?.options||[]
  await nextTick();await nextTick();search.value?.focus()
  try{
-  options.value=(await get("/api/categories/picker")).options
+  const result=await get("/api/categories/picker",null,{quiet:true})
+  if(id!==session||!open.value)return
+  options.value=result.options
   const r=props.item
   if(r?.name){
    const packet={name:r.name,category:r.category,brand:r.brand,spec:r.spec,package:r.package,code:r.code}
    const reply=await post("/api/categories/suggest",packet,{quiet:true})
-   hints.value=reply.options
+   if(id===session&&open.value)hints.value=reply.options
   }
- }catch{}finally{busy.value=false}
+ }catch(e){if(id===session&&!options.value.length)failure.value=e.message}
+ finally{if(id===session)busy.value=false}
 }
 function choose(v){
  model.value=v
@@ -100,7 +106,8 @@ onBeforeUnmount(()=>clearTimeout(timer))
     <small v-if="o.why" :class="{positive:o.score>=500}">{{o.why}}</small>
     <svg v-if="o.sub===model" class="ic"><use href="#i-check"/></svg>
    </button>
-   <p class="hint" v-if="!sorted.length">{{busy?'正在获取分类…':'未找到匹配项，试试搜索宽泛些的分类，如“连接器”。'}}</p>
+   <div v-if="failure" role="alert" class="notice bad">{{failure}} <button type="button" class="link" @click="show">重试</button></div>
+   <p class="hint" v-else-if="!sorted.length">{{busy?'正在获取分类…':'未找到匹配项，试试搜索宽泛些的分类，如“连接器”。'}}</p>
   </div>
   <div class="modal-actions"><button class="link" v-if="withUncat" type="button" @click="choose('未分类')">先留在未分类</button><span class="spacer"></span><button class="btn" type="button" @click="open=false">取消</button></div>
  </Modal>

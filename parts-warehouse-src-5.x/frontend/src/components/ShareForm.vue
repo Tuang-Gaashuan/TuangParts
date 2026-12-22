@@ -2,11 +2,12 @@
 import {ref,computed} from "vue"
 import ShareMode from "./ShareMode.vue"
 import {requestId} from "../shareTerms.js"
-const props=defineProps({offer:{type:Object,required:true},initial:Number,busy:Boolean,portal:Boolean,verifyFit:Boolean})
+const props=defineProps({offer:{type:Object,required:true},initial:Number,busy:Boolean,portal:Boolean,verifyFit:Boolean,binding:Object})
 const emit=defineEmits(["send","close"])
 const qty=ref(Math.min(props.initial||1,props.offer.available??99999999))
 const temporary=ref(false),note=ref(""),err=ref("")
 const request=requestId()
+const credit=ref(true)
 const pickup=computed(()=>!!props.offer.pickup)
 const stock=computed(()=>props.offer.kind==="stock")
 const description=computed(()=>[props.offer.brand,props.offer.package,props.offer.spec].filter(Boolean).join(" · "))
@@ -20,7 +21,8 @@ function send(){
   err.value=""
   emit("send",pickup.value?"pickup":"apply",{
     kind:stock.value?"stock":"box",mode:temporary.value?"loan":"share",owner:o.owner,id:o.id,
-    qty:qty.value,note:note.value.trim(),requestId:request
+    qty:qty.value,note:note.value.trim(),requestId:request,
+    ...(props.binding && credit.value && pickup.value && !temporary.value ? {projectBinding:props.binding}:{})
   })
 }
 </script>
@@ -34,6 +36,10 @@ function send(){
     <p v-if="verifyFit&&offer.fit?.rank" class="notice">{{offer.fit.note}}，请先与好友核对。</p>
     <label class="share-field">{{pickup?'领用数量':'申请数量'}}<input v-model.number="qty" required type="number" inputmode="numeric" min="1" :max="Math.min(99999999,offer.available??99999999)" step="1" :disabled="busy"></label>
     <ShareMode v-model="temporary" :pickup="pickup" :disabled="busy"/>
+    <label v-if="binding&&pickup&&!temporary" class="inline">
+      <input v-model="credit" type="checkbox" :disabled="busy">
+      计入「{{binding.name||'临时需求'}}」第 {{binding.rowIndex+1}} 行，抵扣本次缺口
+    </label>
     <label class="share-field">{{portal?'留言':'给好友的留言'}}<input v-model="note" maxlength="160" :disabled="busy" :placeholder="temporary?'用途或预计归还时间（可选）':pickup?'例如，用于电源板（可选）':'用途或交接时间（可选）'"></label>
     <p class="share-hint" v-if="pickup">好友已授权，无需审批。拿到实物后再确认，系统会扣减 {{qty||0}} 件并通知对方。</p>
     <p class="share-hint" v-else>{{stock?'好友同意前不会扣减或锁定库存。':'提交后会暂时锁定数量，取消后释放。'}}</p>

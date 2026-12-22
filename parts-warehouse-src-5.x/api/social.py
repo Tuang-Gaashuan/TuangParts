@@ -151,6 +151,11 @@ def _resume_identity(saved, session):
     return result
 
 
+def profile_id(instance, url, uid):
+    """不同局域网地址连到同一服务时，始终打开同一账号仓库。"""
+    return hashlib.sha256(((instance or url or "local")+"/"+uid).encode()).hexdigest()[:40]
+
+
 def _local_key(root,pid):
     if not re.fullmatch("[a-f0-9]{40}",pid):
         raise ValueError("请选择本机离线仓库")
@@ -177,7 +182,7 @@ def _offline_login(root,pid,password):
     d=json.loads(path.read_text("utf8"))
     if not check_password_hash(d["password"],password):
         raise ValueError("本机离线口令错误")
-    user=dict(d["user"],offline=True,remote=True)
+    user=dict(d["user"],offline=True,remote=True,server=d["server"])
     if user.get("primary") and not device.matches(device.site(current_app.config["APP_DIR"],root),d["server"],d.get("instance"),user["id"]):
         raise ValueError("请使用原登录目录和服务打开主仓库")
     key=secrets.token_urlsafe(32)
@@ -609,11 +614,10 @@ def handle(action):
                 _revoke_saved(previous)
         result["user"].update(primary=primary,admin=is_admin,remote=bool(url),remembered=remember)
         s["instance"]=instance
-        # 同一账号可通过不同局域网地址重连，本地档案随服务及账号标识区分。
-        profile_id=hashlib.sha256(((result.get("instance") or url or "local")+"/"+uid).encode()).hexdigest()[:40]
         key=secrets.token_urlsafe(32)
         end=float(result.get("expires") or (time.time()+43200)) if remember else time.time()+43200
-        s.update(token=result["token"],user=result["user"],expires=min(end-20,time.time()+30*86400),profile=profile_id,uid=uid)
+        s.update(token=result["token"],user=result["user"],expires=min(end-20,time.time()+30*86400),
+                 profile=profile_id(instance,url,uid),uid=uid)
         sessions[key]=s
         if switching:
             # 保留当前档案直到远端登录成功。两个仓库独立，绝不在切换时搬移库存。
@@ -623,7 +627,7 @@ def handle(action):
             except (ValueError,OSError):
                 pass
             _dispose(old)
-        return ok(session=key,user=dict(result["user"],remote=bool(url)),invited=result.get("invited") is True)
+        return ok(session=key,user=dict(result["user"],server=url),invited=result.get("invited") is True)
     s=g.get("social")
     if not s:
         return fail("请先登录好友账号")
@@ -689,7 +693,16 @@ def handle(action):
         payload["mode"]=b.get("mode","share")
         if (s.get("_view") or {}).get("offline"):
             return fail("当前显示离线副本，请联网刷新后再领用")
+        from warehouse import project_credit
+        entry = project_credit.prepare(d, s, b["projectBinding"], payload) if b.get("projectBinding") else None
         result=_run(s,action,payload)
+        if entry:
+            try:
+                result["credited"] = project_credit.record(d, result, entry)
+            except (OSError, ValueError):
+                result["credited"] = False
+            if not result["credited"]:
+                result["message"] = "好友端已登记，本机未抵扣项目。请核对共享记录，勿重复领用。"
         s.pop("_view",None)
         s.pop("_saved",None)
         sharing.discard(d)

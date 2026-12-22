@@ -6,7 +6,7 @@ export const state = reactive({
   device: null, resuming:false, authOpen: false, authReturn: '', inbox: null, friendsTab: 'find', friendSource:"", profileBusy: false, cartReady: false, cartDirty: false, cartBusy: false, cartConflict:false, cartLabel:'',
   session: "", user: null, authJoin: false, socialFailed:"", profileVersion: 0, cartVersion: 0,
   sharedOffer: null, stockScope: "both",
-  friendsQuery: "", shareItem:null, borrowItem:null, bom:null, receipt:null, targetKey:null,
+  friendsQuery: "", shareItem:null, borrowItem:null, borrowBinding:null, bom:null, receipt:null, targetKey:null,
   page: "home",
   group: "", groupRoute:0, sub: "",            // 浏览页当前打开的子分类
   toast: null,        // {text, kind}
@@ -66,7 +66,7 @@ export function setProfile(account = {}, dest = "home") {
   Object.assign(state, {session:account.session||"", user:account.user||null, page:dest,
     profileVersion:state.profileVersion+1, authOpen:false, authJoin:false, socialFailed:"", authReturn:"", inbox:null, settings:null,
     sharedOffer:null, stockScope:"both",
-    friendsQuery:"", friendsTab:"find", friendSource:"", shareItem:null, borrowItem:null, bom:null, receipt:null, targetKey:null, sub:"",
+    friendsQuery:"", friendsTab:"find", friendSource:"", shareItem:null, borrowItem:null, borrowBinding:null, bom:null, receipt:null, targetKey:null, sub:"",
     toast:null, recentOpen:false, settingsOpen:false, group:"",groupRoute:0,q:"", cart:[], cartVersion:0, cartReady:false,
     cartBusy:false, cartDirty:false, cartConflict:false, cartLabel:"", lowCount:0});
   changed();
@@ -77,14 +77,14 @@ export function needLogin(dest = "friends", join = false) {
   state.authOpen = true;
   state.authReturn = dest;
 }
-export function findFriend(item, qty = 1) {
+export function findFriend(item, qty = 1, binding=null) {
   if (!state.user) {
     // Guest drafts are never carried into another profile.
     needLogin();
     return;
   }
   go("friends", {friendSource:state.page,friendsTab:"find", friendsQuery:item.name || item.code || "",
-    borrowItem:{name:item.name,brand:item.brand,package:item.package,spec:item.spec,code:item.code,qty}});
+    borrowBinding:binding,borrowItem:{name:item.name,brand:item.brand,package:item.package,spec:item.spec,code:item.code,qty}});
 }
 export function inventory(group=""){
   go("browse",{sub:"",group,groupRoute:state.groupRoute+1,targetKey:null});
@@ -93,7 +93,7 @@ export function locate(item) {
   if (item.friend) return openShared(item);
   go("browse", {sub:item.sub, targetKey:JSON.stringify(item.key)});
 }
-export function openShared(item, qty=1) {
+export function openShared(item, qty=1, binding=null) {
   if (!state.session || !item.friend) return;
-  state.sharedOffer={...item,initial:qty};
+  state.sharedOffer={...item,initial:qty,binding};
 }

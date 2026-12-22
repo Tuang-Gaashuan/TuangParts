@@ -55,11 +55,17 @@ const bands = computed(() => {
 const free = computed(() => Math.max(0, d.value.stats.qty - d.value.stats.held))
 const warehouse = computed(() => {
   if (state.user?.primary) return "我的原仓库"
-  if (state.user) return state.user.display + (state.user.offline ? " 的离线仓库" : state.user.remote ? " 的个人仓库" : " 的本机仓库")
+  if (state.user) return state.user.display + (state.user.remote ? " 的个人仓库" : " 的本机仓库")
   return state.device?.server ? "本机仓库" : "本地游客仓库"
 })
+const site = computed(() => {
+  const u = state.user
+  if (!u) return state.device?.server ? "游客 · 未登录" : "未登录"
+  if (!u.remote) return "仅本机 · @" + u.handle
+  return [u.primary ? "站主" : "共享站", u.offline ? "离线访问" : "", u.server].filter(Boolean).join(" · ")
+})
 const signed = n => n > 0 ? "+" + number(n) : number(n)
-const kitProgress = b => b.copies ? Math.min(100, 100 * b.kits / b.copies) : 0
+const kitProgress = b => b.remaining ? 100*(b.count-b.missing)/Math.max(1,b.count) : 100*b.kits/Math.max(1,b.copies)
 function select(name) {
   mode.value = name
   uiSet("shelf_home", name)
@@ -97,7 +103,7 @@ function social() {
   else if (state.inbox?.friends?.some(f => f.state === "pending" && f.created_by !== state.user.id)) tab = "contacts"
   else if (state.inbox?.pending?.length) tab = "mine"
   else if (action.value) tab = "loans"
-  go("friends", { friendsTab: tab, friendsQuery: "", friendSource: "", borrowItem: null })
+  go("friends", { friendsTab: tab, friendsQuery: "", friendSource: "", borrowItem: null, borrowBinding:null })
 }
 </script>
 <template>
@@ -107,7 +113,10 @@ function social() {
    <div class="bench-grid">
     <div class="sum-section">
      <div class="bench-title">
-      <div><span class="warehouse-name"><i></i>{{warehouse}}</span>
+      <div class="bench-identity">
+       <button type="button" class="warehouse-name" title="查看账号与切换仓库" @click="needLogin('home')">
+        <i></i><b>{{warehouse}}</b><span>{{site}}</span><svg class="ic ic-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+       </button>
        <div class="stock-summary metrics">
         <button @click="state.stockScope='mine';inventory()"><strong>{{number(d.stats.kinds)}}</strong> 条库存</button>
         <span class="sum-slash">/</span>
@@ -126,7 +135,18 @@ function social() {
       <div class="legend"><button v-for="(b,i) in bands" :key="b.key" @click="inventory(b.key)" :title="b.key ? b.name : '查看全部分类'"><i :style="{background:colors[i]}"></i>{{b.name.split(' / ')[0]}} <b>{{number(b.qty)}}</b></button></div>
      </div>
      <div v-else-if="d.stats.uncat" class="first-steps"><button class="link" @click="inventory('uncat')">整理 {{d.stats.uncat}} 条待归类元件 →</button></div>
-     <div v-else class="first-steps">粘贴表格、扫描标签或导入旧版库存包即可开始。<button class="link" @click="state.settingsTab='data';state.settingsOpen=true">数据管理 →</button></div>
+     <div v-else class="first-steps">
+      <template v-if="state.user&&!state.user.primary">
+       <span>当前账号暂无库存。退出后回到游客仓库，选「仅本机」可登录旧账号。</span>
+       <button class="link" @click="needLogin('home')">切换仓库</button>
+       <button class="link" @click="state.settingsTab='data';state.settingsOpen=true">预览迁移 →</button>
+      </template>
+      <template v-else>
+       <span>当前为本机原仓库。以前用账号存过料？</span>
+       <button class="link" @click="needLogin('home')">{{state.user?"切换账号":"登录原账号"}}</button>
+       <button class="link" @click="state.settingsTab='data';state.settingsOpen=true">导入库存包 →</button>
+      </template>
+     </div>
     </div>
     <button class="friend-poster" :class="{unread}" @click="social">
      <span><b>好友共享</b><small>{{tagline}}</small><span class="poster-cta">{{cta}} <span>↗</span></span></span>
@@ -144,11 +164,11 @@ function social() {
       <div class="agenda-head"><h2>项目备料</h2><button class="link" @click="go('boms')">全部项目 →</button></div>
       <div v-if="projectError" role="alert" class="notice bad">{{projectError}} <button class="link" @click="loadProjects">重试</button></div>
       <p v-else-if="!projects" class="hint">正在核对项目用量…</p>
-      <button v-else class="kit-line" :aria-label="b.name" v-for="b of projects" :key="b.id" @click="openBom(b)">
-       <span><b>{{b.name}}</b><small :class="{warn:b.missing,good:b.missing===0}">{{b.missing===null?'待核对':b.missing?'缺 '+b.missing+' 行':'已齐料'}}</small></span>
+      <button v-else class="kit-line" :aria-label="(b.remaining?'待补领 · ':'')+b.name" v-for="b of projects" :key="b.remaining || b.id" @click="openBom(b)">
+       <span><b>{{b.remaining?'待补领 · ':''}}{{b.name}}</b><small :class="{warn:b.missing,good:b.missing===0}">{{b.excelConflictCount?'核对表格':b.missing===null?'待核对':b.missing?'缺 '+number(b.shortage)+' 件':'已齐料'}}</small></span>
        <template v-if="b.missing !== null">
-        <span class="kit-meter"><i :style="{width:kitProgress(b)+'%'}"></i></span>
-        <span><small>{{b.held?"已预留 · ":""}}可做 <b>{{b.kits}} / {{b.copies}}</b> 套</small><small>齐料 {{b.count - b.missing}} / {{b.count}} 行</small></span>
+        <span class="kit-meter" aria-hidden="true"><i :style="{width:kitProgress(b)+'%'}"></i></span>
+        <span><small v-if="b.remaining">批次 {{b.batchId.slice(-6)}}</small><small v-else>{{b.held?"已预留 · ":""}}可做 <b>{{b.kits}} / {{b.copies}}</b> 套</small><small>齐料 {{b.count - b.missing}} / {{b.count}} 行</small></span>
        </template>
       </button>
       <button class="kit-empty" v-if="!projectError && projects && !projects.length" @click="createBom"><svg class="ic"><use href="#i-plus"/></svg><span>新建项目<small>导入 BOM，按套数核对用量</small></span></button>
@@ -172,6 +192,13 @@ function social() {
     </aside>
    </div>
   </template>
-  <p v-else class="blank">正在读取本机仓库…</p>
+  <p v-else class="blank" role="status">正在读取本机仓库…</p>
  </section>
 </template>
+<style scoped>
+.bench-identity { min-width: 0; max-width: 100%; }
+.warehouse-name { flex-wrap: wrap; text-align: left; max-width: 100%; }
+.warehouse-name b { color: var(--text); font-weight: 600; }
+.warehouse-name:hover b { color: var(--ink); text-decoration: underline; }
+.warehouse-name span { overflow-wrap: anywhere; }
+</style>

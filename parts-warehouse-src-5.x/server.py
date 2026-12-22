@@ -19,6 +19,7 @@ from warehouse import transaction, settings
 import os
 
 _WRITE_LOCK = transaction.WRITE_LOCK
+_STUDIO_TRANSACTIONS = {"/api/studio/read", "/api/studio/receive"}
 _SOCIAL_READS = {"/api/social/overview", "/api/social/match", "/api/social/cached", "/api/social/match_local", "/api/social/resume"}
 UNLOCKED_POSTS = ("/api/intake/parse",  "/api/taobao/", "/api/social/paired_sync", "/api/market/cart",
                   "/api/ai/", "/api/settings/ai/", "/api/open",
@@ -46,7 +47,7 @@ def create_app(app_dir: Path, web_dir: Path) -> Flask:
             gate.acquire()
             g.social_lock = gate
             social.check_active(g.social)
-        if request.path.startswith("/api/") and request.path not in _SOCIAL_READS and not request.path.startswith(UNLOCKED_POSTS):
+        if request.path.startswith("/api/") and request.path not in _SOCIAL_READS and request.path not in _STUDIO_TRANSACTIONS and not request.path.startswith(UNLOCKED_POSTS):
             # 涉及本机仓库的读取和提交使用同一进程锁并先检查未完成的恢复事务。前端刷新不会读到半次提交。
             _WRITE_LOCK.acquire()
             g.locked = True

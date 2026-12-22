@@ -35,11 +35,14 @@ NEED = dict(name=TEXT, package=TEXT, brand=TEXT, spec=TEXT, qty=QTY)
 TOOLS = [
     tool("inventory_summary","本机原仓库的分类库存条目、件数、预留、可用、未分类、低库存、BOM 和采购行。"),
     tool("search_inventory","按型号、C 码、工程值、封装、库位多词搜索。未分类不计可用，结果带预留。",dict(q=TEXT,**PAGE),["q"]),
-    tool("list_boms","列出本机 BOM 项目、标识、套数及行数。",PAGE),
-    tool("check_bom","按实际套数核料，扣除其他项目预留，报告齐套数、可取位置和缺口。",dict(id=TEXT,copies=QTY,missingOnly={"type":"boolean"},**PAGE),["id"]),
+    tool("list_boms","列出本机当前备料批次。待补领按未领总量列一份，预留按实际套数，同一项目可能有多个批次。",PAGE),
+    tool("check_bom","默认检查当前待补领或预留。多批待补领用 list_boms 返回的 id 与 remaining 逐批核料。"
+         "指定 copies 则按完整项目试算，不能与 remaining 同用。allocated 为本机可配，friendQty 为已关联的好友实领。",
+         dict(id=TEXT,remaining=TEXT,copies=QTY,missingOnly={"type":"boolean"},**PAGE),["id"]),
     tool("check_requirements","临时核对自定义器件需求，所有行共享库存，未写入项目。每行 qty 为所需件数。",{
         "items":{"type":"array","minItems":1,"maxItems":40,"items":obj(NEED,["name","qty"])}},["items"]),
-    tool("purchase_needs","分开读取采购清单、项目缺料、补货建议。各来源可能重复，不直接求和。",
+    tool("purchase_needs","分开读取采购清单、项目缺料、补货建议。qty 为当前缺口或采购行量，listedQty 为已关联采购量，"
+         "unlistedQty 为尚未列入清单的缺口。各批次独立试算，不直接求和。",
          dict(source={"type":"string","enum":["all","cart","bom","low"]},**PAGE)),
     tool("coupon_opportunities","读取本机已更新的立创品牌券，区分已领、公开、特殊资格、到期及品牌匹配。未核实不得抵扣。",
          dict(brand=TEXT,scope={"type":"string","enum":["relevant","held","bargains","all"]},**PAGE)),
@@ -166,7 +169,7 @@ def invoke(app,name,args):
         if name=="list_boms":
             return page(data.projects(root),args)
         if name=="check_bom":
-            plan = data.check_bom(root,args["id"],args.get("copies"),locations)
+            plan = data.check_bom(root,args["id"],args.get("copies"),locations,args.get("remaining"))
             rows=plan.pop("lines")
             return dict(**plan,**page([r for r in rows if not args.get("missingOnly") or r["missing"]],args))
         if name=="check_requirements":

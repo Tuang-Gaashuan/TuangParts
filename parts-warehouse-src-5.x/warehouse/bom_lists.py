@@ -15,7 +15,8 @@ import zipfile
 from datetime import datetime
 
 from openpyxl import Workbook, load_workbook
-from warehouse.util import units
+from openpyxl.comments import Comment
+from warehouse.util import cell, units
 
 DIR_NAME = "BOM清单"
 LEGACY_NAME = "bom_lists.json"
@@ -25,6 +26,9 @@ HEADERS = [
     "器件分类", "仓库子分类", "仓库行号", "仓库型号", "仓库品牌",
     "仓库封装", "当前库存", "仓库规格", "匹配状态", "来源图片/行", "item_json", "selected_json",
 ]
+REQUEST_FIELDS = ("name", "brand", "package", "qty", "spec", "cat_key")
+MATCH_FIELDS = ("selected.subcat", "selected.row", "snapshot.name", "snapshot.brand",
+                "snapshot.package", "snapshot.qty", "snapshot.spec")
 INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -73,6 +77,22 @@ def _path_for(data_dir: str, item: dict) -> str:
     return os.path.join(_dir(data_dir), f"{base}--{marker}.xlsx")
 
 
+def _visible(entry):
+    req, selected = entry.get("item") or {}, entry.get("selected") or {}
+    snapshot = selected.get("snapshot") or {}
+    return [req.get(k, "") for k in REQUEST_FIELDS] + [
+        selected.get("subcat", ""), selected.get("row", ""),
+        *(snapshot.get(k, "") for k in ("name", "brand", "package", "qty", "spec")),
+    ]
+
+
+def _item_column(ws):
+    # 新格式有匹配状态列，旧格式的 JSON 在 P/Q。表右边增列不应改变判断。
+    if ws["P6"].value == "item_json":
+        return 16
+    return 17 if ws["Q6"].value == "item_json" or (ws.max_column or 0) >= 18 else 16
+
+
 def _read_xlsx(path) -> dict | None:
     wb = None
     try:
@@ -81,32 +101,35 @@ def _read_xlsx(path) -> dict | None:
         meta = _meta(ws)
         if not meta["id"] or not meta["name"]:
             return None
-        rows = []
-        for values in ws.iter_rows(min_row=7, values_only=True):
+        rows, conflicts = [], []
+        col = _item_column(ws)
+        for row, values in enumerate(ws.iter_rows(min_row=7, values_only=True), 7):
             if not any(v not in (None, "") for v in values):
                 continue
-            # 新格式有“匹配状态”列：JSON 在 Q/R；旧格式 JSON 在 P/Q。
-            new_format = len(values) > 17
-            item_cell = values[16] if new_format else (values[15] if len(values) > 15 else "")
-            selected_cell = values[17] if new_format else (values[16] if len(values) > 16 else "")
+            values = values + (None,) * max(0, col + 1 - len(values))
+            item_cell, selected_cell = values[col - 1:col + 1]
             item = _json_value(item_cell, {})
             selected = _json_value(selected_cell, {})
-            has_item_json = isinstance(item_cell, str) and item_cell.strip().startswith("{")
             has_selected_json = isinstance(selected_cell, str) and selected_cell.strip().startswith("{")
             if not item:
-                item = {
-                    "name": values[1] or "", "brand": values[2] or "",
-                    "package": values[3] or "", "qty": values[4] or "",
-                    "spec": values[5] or "", "cat_key": values[6] or "",
-                }
+                item = dict(zip(REQUEST_FIELDS, map(cell, values[1:7])))
             if not selected and not has_selected_json and values[7]:
                 selected = {
                     "subcat": values[7] or "", "row": values[8] or -1,
                     "snapshot": {"name": values[9] or "", "brand": values[10] or "",
                                  "package": values[11] or "", "spec": values[13] or ""},
                 }
-            rows.append({"item": item, "selected": selected})
+            entry = {"item": item, "selected": selected}
+            for pos, (field, value) in enumerate(zip(REQUEST_FIELDS + MATCH_FIELDS, _visible(entry)), 1):
+                if pos >= 7 and not has_selected_json:
+                    continue
+                saved, visible = cell(value), cell(values[pos])
+                if saved != visible:
+                    conflicts.append(dict(index=len(rows), row=row, field=field,
+                                          label=HEADERS[pos], saved=saved, visible=visible))
+            rows.append(entry)
         meta["items"] = rows
+        meta["excelConflicts"] = conflicts
         return meta
     except (OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile):
         return None
@@ -129,15 +152,15 @@ def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
     ws["A5"], ws["B5"] = "更新时间", item["updated_at"]
     for col, title in enumerate(HEADERS, 1):
         ws.cell(6, col, title)
+        if 2 <= col <= 7:
+            ws.cell(6, col).comment = Comment("可编辑。请在 TuangParts 中核对差异后再核料。", "TuangParts")
+        elif col >= 8:
+            ws.cell(6, col).comment = Comment("仓库快照与内部记录。请在 TuangParts 中调整匹配。", "TuangParts")
     for index, entry in enumerate(item.get("items", []), 1):
         req = entry.get("item") or {}
         selected = entry.get("selected") or {}
-        snapshot = selected.get("snapshot") or {}
         values = [
-            index, req.get("name", ""), req.get("brand", ""), req.get("package", ""),
-            req.get("qty", ""), req.get("spec", ""), req.get("cat_key", ""),
-            selected.get("subcat", ""), selected.get("row", ""), snapshot.get("name", ""),
-            snapshot.get("brand", ""), snapshot.get("package", ""), snapshot.get("qty", ""), snapshot.get("spec", ""),
+            index, *_visible(entry),
             "已匹配" if selected.get("subcat") else "未匹配/待补料",
             req.get("source_image", req.get("raw", "")), _json_cell(req), _json_cell(selected),
         ]
@@ -148,15 +171,21 @@ def _write_xlsx(data_dir: str, item: dict, path: str | None = None) -> dict:
     widths = [8, 24, 16, 14, 12, 32, 18, 28, 12, 24, 16, 14, 12, 32, 18, 24, 28, 28]
     for i, width in enumerate(widths, 1):
         ws.column_dimensions[chr(64 + i) if i <= 26 else "R"].width = width
+    _save_workbook(wb, path)
+    return item
+
+
+def _save_workbook(wb, path, expected=None):
     tmp = path + ".tmp"
     try:
         wb.save(tmp)
+        if expected and revision(_read_xlsx(path) or {}) != expected:
+            raise ValueError("项目表再次变动，请重新打开后核对")
         os.replace(tmp, path)
     finally:
         wb.close()
         if os.path.exists(tmp):
             os.remove(tmp)
-    return item
 
 
 def _legacy_read(data_dir: str) -> list[dict]:
@@ -213,6 +242,7 @@ def list_lists(data_dir: str) -> list[dict]:
         "id": x.get("id", ""), "name": x.get("name", ""), "source": x.get("source", ""),
         "created_at": x.get("created_at", ""), "updated_at": x.get("updated_at", ""),
         "count": len(x.get("items", [])), "copies":x.get("copies",1),"revision":revision(x),
+        "excelConflictCount": len(x.get("excelConflicts", [])),
     } for x in _all_xlsx(data_dir)]
 
 
@@ -225,7 +255,66 @@ def revision(item):
     # 对内容做比较，避免两台窗口在同一秒保存时只凭时间漏检。
     fields = [item.get(k) for k in ("id","name","source","copies")]
     fields.append([dict(x,selected=x.get("selected") or {}) for x in item.get("items",[])])
+    if item.get("excelConflicts"):
+        fields.append(item["excelConflicts"])
     return hashlib.sha256(json.dumps(fields,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+
+
+def require_resolved(item):
+    if item and item.get("excelConflicts"):
+        raise ValueError("项目 Excel 与保存记录不一致，请先在项目中核对差异")
+
+
+def resolve_excel(data_dir: str, payload: dict) -> dict:
+    """仅采纳刚核对过的工作簿内容，忽略客户端传回的物料和绑定。"""
+    from warehouse.workspace import read
+    choice = payload.get("resolveExcel")
+    if choice not in ("sheet", "saved"):
+        raise ValueError("请选择使用表格内容或恢复保存记录")
+    item = get_list(data_dir, str(payload.get("id") or ""))
+    if not item or not item.get("excelConflicts") or revision(item) != payload.get("revision"):
+        raise ValueError("项目表已变化，请重新打开后核对")
+    if item["id"] in read(data_dir).get("holds", {}):
+        raise ValueError("该项目已预留库存，请先释放再处理表格差异")
+    changed = {}
+    for diff in item.pop("excelConflicts"):
+        entry = item["items"][diff["index"]]
+        req, field = entry["item"], diff["field"]
+        changed[diff["row"]] = entry
+        if choice == "saved":
+            continue
+        value = diff["visible"]
+        if field == "qty":
+            req["qty"] = str(units(value, f"第 {diff['row']} 行单板用量"))
+            req.pop("inferred_qty", None)
+            continue
+        if field == "name" and not value:
+            raise ValueError(f"第 {diff['row']} 行的需求名称不能为空")
+        if field in REQUEST_FIELDS:
+            req[field] = value
+        if field in ("name", "cat_key"):
+            req.pop("sub", None)
+            req.pop("subcat", None)
+        if field == "name":
+            req.pop("cat_key", None)
+        if field in ("name", "brand", "package", "spec"):
+            req.pop("code", None)
+        # 仓库列仅为快照，不能据外部行号或库存数字生成新的确认绑定。
+        entry["selected"] = {}
+    path = item.pop("_path")
+    wb = load_workbook(path)
+    ws = wb[SHEET_NAME] if SHEET_NAME in wb.sheetnames else wb.active
+    col = _item_column(ws)
+    ws["B5"] = item["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    for row, entry in changed.items():
+        for pos, value in enumerate(_visible(entry), 2):
+            ws.cell(row, pos).value = value
+        if col == 17:
+            ws.cell(row, 15).value = "已匹配" if entry["selected"].get("subcat") else "未匹配/待补料"
+        ws.cell(row, col).value = _json_cell(entry["item"])
+        ws.cell(row, col + 1).value = _json_cell(entry["selected"])
+    _save_workbook(wb, path, payload["revision"])
+    return item
 
 
 def save_list(data_dir: str, payload: dict) -> dict:
@@ -237,6 +326,7 @@ def save_list(data_dir: str, payload: dict) -> dict:
         raise ValueError("BOM 清单至少需要一条物料")
     now = datetime.now().isoformat(timespec="seconds")
     existing = get_list(data_dir, str(payload.get("id") or "")) if payload.get("id") else None
+    require_resolved(existing)
     if payload.get("revision") and (not existing or revision(existing)!=payload["revision"]):
         raise ValueError("项目已在其他窗口修改或删除，请重新打开后核对")
     item = {

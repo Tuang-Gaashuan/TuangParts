@@ -1,6 +1,6 @@
 ﻿; 沿用原版安装标识、路径和快捷方式。只分发明确收集的程序文件。
 #ifndef VERSION
-  #define VERSION "5.2.4"
+  #define VERSION "5.2.5"
 #endif
 #ifndef Stage
   #error "请先执行 python installer/build.py"

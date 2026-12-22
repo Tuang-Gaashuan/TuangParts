@@ -1,6 +1,6 @@
 <script setup>
 import {computed,ref,watch} from "vue"
-import {state,toast} from "../state.js"
+import {state,toast,changed} from "../state.js"
 import {loadSocial,localTime,number,partText,social} from "../flows.js"
 import Modal from "./Modal.vue"
 import ShareForm from "./ShareForm.vue"
@@ -13,7 +13,7 @@ const valid=computed(()=>current.value && current.value.available===item.availab
   state.inbox.sharedUntil*1000>Date.now())
 function close(){if(!busy.value)state.sharedOffer=null}
 function refreshIfChanged(){
-  if(!busy.value && !valid.value){
+  if(state.sharedOffer===item && !busy.value && !valid.value){
     state.sharedOffer=null
     toast("好友库存或权限已更新，请重新选择物料。","error")
   }
@@ -26,10 +26,11 @@ async function send(action,payload){
   busy.value=true
   error.value=""
   try{
-    await social(action,payload,{quiet:true})
+    const result=await social(action,payload,{quiet:true})
     if(state.profileVersion!==profile)return
     state.sharedOffer=null
-    toast("已登记领用 "+number(payload.qty)+" 件，并通知 "+item.display)
+    if(result.credited)changed()
+    toast(result.message||("已登记领用 "+number(payload.qty)+" 件"+(result.credited?"，已计入本次备料":"")+"，并通知 "+item.display),result.credited===false?"error":"info")
   }catch(e){error.value=e.message}
   finally{
     if(state.profileVersion===profile){
@@ -46,7 +47,7 @@ async function send(action,payload){
       <span>好友 · @{{item.handle}}</span>
       <span>{{item.sub}}{{item.inferred && item.group!=='shared_other'?'（本机推断）':''}}</span>
     </div>
-    <ShareForm v-if="valid&&!item.offline&&state.inbox?.shareModes" :offer="current" :initial="item.initial" :busy="busy" @close="close" @send="send">
+    <ShareForm v-if="valid&&!item.offline&&state.inbox?.shareModes" :offer="current" :binding="item.binding" :initial="item.initial" :busy="busy" @close="close" @send="send">
       <p v-if="error" class="bad" role="alert">{{error}}</p>
     </ShareForm>
     <template v-else-if="valid">

@@ -27,10 +27,10 @@ export function useCoverage(lines) {
     }, 65)
     cleanup(()=>{current=false;clearTimeout(timer)})
   }, {immediate:true})
-  function choose(index,item,qty) {
+  function choose(index,item,qty,binding=null) {
     const row=results.value[index]
-    if(row?.item) return openShared(row.item,row.available)
-    return findFriend(item,qty)
+    if(row?.item) return openShared(row.item,row.available,binding)
+    return findFriend(item,qty,binding)
   }
   return {results,choose}
 }

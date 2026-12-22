@@ -2,7 +2,7 @@
 import hashlib
 import uuid
 import json
-from warehouse import withdraw_match, workspace, bom_lists
+from warehouse import withdraw_match, workspace, bom_lists, project_credit
 from warehouse.inventory import Op, OpError
 from warehouse.util import units, now
 
@@ -25,7 +25,9 @@ def _split(rows, count):
     """按件数做容量匹配。先延用原预留，缺货时沿可替换库位调整，避免贪心误报缺料。"""
     from collections import deque
     need = [r["unit"] * count for r in rows]
-    left = need.copy()
+    # 好友实领按行归属，不能从本库再取一次，也不能跨行挪用。
+    covered = [min(n, r.get("friendQty", 0)) for n,r in zip(need,rows)]
+    left = [n-c for n,c in zip(need,covered)]
     order = sorted(range(len(rows)), key=lambda i: (len(rows[i]["eligible"]), i))
     options = [{_slot(c): c for c in r["eligible"]} for r in rows]
     free = {k:int(c["qty"]) for opts in options for k,c in opts.items()}
@@ -88,20 +90,47 @@ def _split(rows, count):
     for i, opts in enumerate(options):
         picks=[dict(sub=c["subcat"],key=c["key"],qty=owners[k][i],location=c["location"],name=c["name"])
                for k,c in opts.items() if i in owners[k]]
-        result.append(dict(need=need[i], missing=left[i], allocated=need[i]-left[i], picks=picks))
+        result.append(dict(need=need[i], friendQty=covered[i], missing=left[i],
+                           allocated=need[i]-covered[i]-left[i], picks=picks))
     return result
 
 
-def plan(root, b):
+def _pending(data, b):
+    """补领只允许更换库存选择。数量、原始行和所属项目始终以后端任务为准。"""
+    ref = b.get("remaining")
+    if not ref:
+        return None
+    task = data.get("remaining",{}).get(ref)
+    rows = b.get("items")
+    if (not task or b.get("id") or units(b.get("copies",1)) != 1
+            or not isinstance(rows,list) or len(rows)!=len(task["items"])
+            or any(not isinstance(r,dict) or not isinstance(r.get("selected",{}),dict)
+                   or {k:v for k,v in r.items() if k!="selected"} !=
+                      {k:v for k,v in original.items() if k!="selected"}
+                   for r,original in zip(rows,task["items"]))):
+        raise OpError("待补领内容已变化，请从项目页重新核对")
+    return task
+
+
+def plan(root, b, *, saved=None, data=None):
     pid = str(b.get("id") or "")
-    copies = units(b.get("copies",1), "套数")
+    if data is None:
+        data = workspace.read(root)
+    pending = _pending(data,b)
+    if pid:
+        if saved is None:
+            saved = next((x for x in bom_lists._all_xlsx(root) if x["id"]==pid), None)
+        if not saved:
+            raise OpError("项目不存在，请刷新")
+        bom_lists.require_resolved(saved)
+    hold = data.get("holds",{}).get(pid) if pid else None
+    copies = units(b.get("copies",(hold or saved or {}).get("copies",1)), "套数")
     rows = b.get("items") or []
     if not rows:
         raise OpError("请先解析物料或打开项目")
     if len(rows)>3000:
         raise OpError("单次核料最多 3000 行，请分批")
     matches = withdraw_match.match_items([r["item"] for r in rows], root, pid)
-    hold = workspace.read(root).get("holds",{}).get(pid) if pid else None
     original = hold.get("by_row", []) if hold and hold.get("items")==rows else []
     for i, (m, row) in enumerate(zip(matches, rows)):
         if i < len(original):
@@ -114,14 +143,27 @@ def plan(root, b):
         if choice.get("none"):
             eligible = []
         elif choice.get("subcat"):
-            eligible = [c for c in m["candidates"] if selected(c,choice) and (
-                c["match_type"]=="exact" or (c["match_type"]=="similar" and choice.get("approved")))]
+            bound = [c for c in m["candidates"] if selected(c,choice)]
+            eligible = [c for c in bound if c["match_type"]=="exact" or (
+                c["match_type"]=="similar" and choice.get("approved") is True)]
             if len(eligible) != 1:
                 m["review"] = True
+                if not bound:
+                    m["reviewReason"] = "原选库存已用完、已移位或不可用，请重新选择"
+                elif len(bound)>1:
+                    m["reviewReason"] = "原选择对应多个库位，请重新指定"
+                elif bound[0]["match_type"]=="blocked":
+                    m["reviewReason"] = "原选物料参数冲突，请重新选择"
+                else:
+                    m["reviewReason"] = "替代料需要人工核对"
                 eligible = []
         else:
             eligible = [c for c in m["candidates"] if c["match_type"]=="exact"]
         m["eligible"] = eligible
+    batch = project_credit.batch_id(data,b)
+    indices = (pending or {}).get("rootIndices",list(range(len(rows))))
+    project = (pending or {}).get("projectId",pid)
+    project_credit.apply_credits(root,b,matches,copies,data=data)
     allocations = _split(matches,copies)
     lo, hi = 0,copies
     while lo < hi:
@@ -143,8 +185,12 @@ def plan(root, b):
         if m["missing"]:
             m["supplierCode"] = withdraw_match.item_code(m["item"])
         lines.extend(a["picks"])
-    digest = hashlib.sha256(json.dumps([pid,copies,rows,allocations],ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    ref = b.get("remaining") or ""
+    digest = hashlib.sha256(json.dumps([pid,batch,ref,indices,copies,rows,allocations],
+                                       ensure_ascii=False,sort_keys=True).encode()).hexdigest()
     return dict(results=matches, kits=lo, copies=copies, lines=lines, digest=digest,
+                projectId=project, batchId=batch, rootIndices=indices, remaining=ref,
+                savedCopies=saved.get("copies",1) if saved else None,
                 shortage=sum(r["missing"] for r in matches), missing_rows=sum(bool(r["missing"]) for r in matches))
 
 
@@ -156,16 +202,14 @@ def apply(root, b):
     name = str(b.get("name") or "临时 BOM")
     data = workspace.read(root)
     holds = data.setdefault("holds",{})
+    pending = _pending(data,b)
     if method=="release":
         if not pid or pid not in holds:
             raise OpError("预留已释放")
         del holds[pid]
         workspace.save(root, data)
         return {"message":"已释放项目预留"}
-    if b.get("remaining"):
-        pending = data.get("remaining",{}).get(b["remaining"])
-        if not pending or pending["items"]!=b.get("items") or units(b.get("copies",1))!=1 or pid:
-            raise OpError("待补领内容已变化，请从项目页重新核对")
+    if pending:
         if method=="reserve":
             raise OpError("待补领任务无需重复预留")
         name = pending["name"]
@@ -176,7 +220,7 @@ def apply(root, b):
         raise OpError("项目不存在，请刷新")
     if pid:
         name = saved["name"]
-    result = plan(root,b)
+    result = plan(root,b,saved=saved,data=data)
     if result["digest"] != b.get("digest"):
         raise OpError("库存或需求已改变，请重新核料后确认")
     if saved and saved["items"]!=[dict(r,selected=r.get("selected") or {}) for r in b.get("items")]:
@@ -191,23 +235,28 @@ def apply(root, b):
         raise OpError("与预留版本不同，请先释放或更新预留")
     if result["shortage"] and method != "partial":
         raise OpError("库存不足，无法整单出库")
-    if not result["lines"]:
+    if not result["lines"] and not any(r["friendQty"] for r in result["results"]):
         raise OpError("没有可领用的库存")
     op = Op(root, "出库", f"BOM · {name} × {result['copies']}" + ("（部分领料）" if result["shortage"] else ""), "bom")
     previous_hold = holds.pop(pid,None)
     if previous_hold:
         op.flags.update(hold_before={pid:previous_hold},linked=True)
+    op.state = data
+    project_credit.consume_credits(op,b,result)
     if result["shortage"]:
         outstanding = uuid.uuid4().hex
-        data.setdefault("remaining",{})[outstanding] = dict(name=name, time=now(), items=[
-            dict(item=dict(r["item"],qty=str(r["missing"])),selected={}) for r in result["results"] if r["missing"]])
+        missing = [i for i,r in enumerate(result["results"]) if r["missing"]]
+        data.setdefault("remaining",{})[outstanding] = dict(
+            name=name, time=now(), projectId=result["projectId"], batchId=result["batchId"] or outstanding,
+            rootIndices=[result["rootIndices"][i] for i in missing],
+            items=[dict(item=dict(b["items"][i]["item"],qty=str(result["results"][i]["missing"])),
+                        selected=b["items"][i].get("selected") or {}) for i in missing])
         op.flags.update(remaining=outstanding, linked=True)
     if b.get("remaining"):
         ref = b["remaining"]
         if ref not in data.get("remaining",{}):
             raise OpError("余料任务已处理，请刷新")
         op.flags.update(pending_before={ref:data["remaining"].pop(ref)},linked=True)
-    op.state = data
     for line in result["lines"]:
         op.adjust(line["sub"],line["key"],-line["qty"])
     return {"record":op.commit(), "message":"已部分领料，未领部分保存在项目页" if result["shortage"] else "已整单领料"}

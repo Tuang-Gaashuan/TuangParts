@@ -1,9 +1,10 @@
 <script setup>
-import {ref,computed,onActivated,watch} from "vue";
+import {ref,computed,onActivated,watch,nextTick} from "vue";
 import {get,post,openPath,DESKTOP} from "../api.js";
 import {state,go,ask,toast,changed,findFriend} from "../state.js";
 import {loadCart,markCart,flushCart,newId,number,quantity,partText} from "../flows.js";
 import {openMarket,startStudio} from "../market.js";
+import {sourceTotal,resizeSources} from "../cartSources.js";
 import CategoryPicker from "../components/CategoryPicker.vue";
 import StudioBatch from "../components/StudioBatch.vue";
 import StudioRisk from "../components/StudioRisk.vue";
@@ -17,7 +18,40 @@ const reviewTest=computed(()=>review.value?.quote?.scenarios.find(x=>x.dropPerce
 const reviewLines=computed(()=>review.value?.quote?.lines.map(x=>({code:x.code,qty:x.actual})));
 watch(review,v=>{if(!v)verifyCost.value=false});
 const unmatched=computed(()=>state.cart.filter(x=>!x.code&&x.name?.trim()&&quantity(x.qty)).length);
-const canStage=computed(()=>state.cart.length&&state.cart.every(x=>quantity(x.qty)&&/^C\d{3,12}$/.test(x.code||"")));
+const cartTable=ref(null),removed=ref(null),receiptError=ref(""),cartError=ref("");
+const codeOK=it=>/^C\d{3,12}$/.test(it.code||"");
+const readyRow=it=>quantity(it.qty)&&codeOK(it);
+const remaining=computed(()=>state.cart.filter(it=>!readyRow(it)).length);
+const canStage=computed(()=>state.cart.length&&!remaining.value);
+const total=computed(()=>state.cart.reduce((n,it)=>n+(quantity(it.qty)?Number(it.qty):0),0));
+const openQty=computed(()=>receiving.value?.items.reduce((n,it)=>n+Math.max(0,it.actualQuantity-it.received),0)||0);
+const receiptQty=computed(()=>itemsIn.value.reduce((n,it)=>n+Number(it.qty),0));
+async function focusCell(index, name){
+ await nextTick();
+ const input=cartTable.value?.querySelectorAll("tbody tr")[index]?.querySelector('[aria-label="'+name+'"]');
+ input?.focus();input?.select();
+}
+function nextIssue(){
+ const index=state.cart.findIndex(it=>!readyRow(it));
+ if(index<0)return;
+ const it=state.cart[index];
+ focusCell(index,!quantity(it.qty)?"采购数量":it.name||it.code?"立创编码":"采购型号")
+}
+function removeAt(index){
+ const [item]=state.cart.splice(index,1);
+ removed.value={index,item};
+ markCart();
+}
+function restoreLine(){
+ const {index,item}=removed.value;
+ state.cart.splice(index,0,item);
+ removed.value=null;markCart();focusCell(index,"采购型号");
+}
+watch(()=>state.cart,()=>{removed.value=null});
+async function readCart(reload=false){
+ cartError.value="";
+ if(!await loadCart(reload))cartError.value="采购清单读取失败，请重试。";
+}
 const itemsIn=computed(()=>receiving.value?.items.filter(x=>x.qty>0)||[]);
 const kw=it=>[it.name,it.package,it.spec].filter(Boolean).join(" ");
 const saved=computed(()=>!state.cartReady?"加载中":state.cartConflict?"需处理冲突":state.cartBusy?"保存中":state.cartDirty?"未保存":"已保存到本机");
@@ -34,7 +68,7 @@ async function connect(){
 }
 onActivated(async()=>{
  if(state.cartLabel){name.value=state.cartLabel;tab.value="cart";state.cartLabel=""}
- await loadCart();
+ await readCart();
  if(!studio.value&&!linkError.value){path.value=state.settings?.studio_dir||"";connect()}
  if(!status.value)try{status.value=await get("/api/taobao/status",null,{quiet:true})}catch{}
 });
@@ -49,7 +83,7 @@ async function configure(){
 }
 function add(){
  state.cart.push({name:"",brand:"",package:"",spec:"",qty:1,code:""});
- markCart();
+ markCart();focusCell(state.cart.length-1,"采购型号");
 }
 function edit(it,k){
  if(["package","name","brand","spec"].includes(k)&&it.code){it.code="";it.confirmedModel=""}
@@ -60,7 +94,7 @@ async function clear(){
  state.cart=[];markCart();flushCart();
 }
 async function resetCart(){
- if(await ask("丢弃本页未保存的修改，重新读取已保存清单？"))await loadCart(true);
+ if(!state.cartDirty||await ask("丢弃本页未保存的修改，重新读取已保存清单？"))await readCart(true);
 }
 async function exportList(){
  if(!await flushCart())return;
@@ -78,6 +112,7 @@ async function tb(it,open=false){
  }catch{}finally{busy.value=""}
 }
 async function lookup(it){
+ if(busy.value)return;
  if(!match.value)match.value={it,q:it.code||it.name||"",rows:[],searched:false};
  const d=match.value;
  if(!d.q)return;
@@ -115,11 +150,17 @@ async function send(){
  const payload={name:name.value.trim()||"TuangParts 缺料",items:order};
  busy.value="review";
  try{
-   review.value={...await post("/api/studio/review",payload),payload};
+   const snapshot=JSON.stringify(state.cart);
+   const result=await post("/api/studio/review",payload);
+   if(snapshot!==JSON.stringify(state.cart))return toast("核对期间清单已更改，请重新提交","error");
+   review.value={...result,payload,snapshot};
  }catch{}finally{busy.value=""}
 }
 async function submitReview(){
  if(!review.value||review.value.blocked||busy.value)return;
+ if(review.value.snapshot!==JSON.stringify(state.cart)||state.cartConflict){
+   review.value=null;return toast("采购清单已变化，请重新核对。","error");
+ }
  const {payload,digest}=review.value;
  const signature=JSON.stringify(payload);
  if(!request.value||requestSignature!==signature){request.value=newId();requestSignature=signature}
@@ -130,15 +171,22 @@ async function submitReview(){
    toast("方案已提交至 PartsStudio，等待你确认");
  }catch{review.value=null}finally{busy.value=""}
 }
+async function switchProject(e){
+ const id=e.target.value;
+ e.target.value=project.value;
+ if(itemsIn.value.length&&!await ask("切换项目将清除这张收货单还没登记的输入。继续？"))return;
+ project.value=id;receiving.value=null;receiptError.value="";
+}
 async function read(){
  if(!project.value||busy.value)return;
- busy.value="read";receiving.value=null;
+ if(itemsIn.value.length&&!await ask("重新读取会清除已填的本次实收数量和库位。继续？"))return;
+ busy.value="read";receiptError.value="";
  try{
    const r=await post("/api/studio/read",{id:project.value});
    r.req=newId();
    r.items=r.items.map(x=>({...x,qty:0,location:"",sub:x.sub||"未分类"}));
    receiving.value=r;
- }catch{}finally{busy.value=""}
+ }catch(e){receiptError.value=e.message}finally{busy.value=""}
 }
 function receiveAll(){for(const x of receiving.value.items)x.qty=Math.max(0,x.actualQuantity-x.received)}
 async function receive(){
@@ -149,13 +197,14 @@ async function receive(){
  busy.value="receive";
  try{
    await post("/api/studio/receive",{request_id:receiving.value.req,project:receiving.value.project,sheet:receiving.value.sheet,items:lines});changed();
+   receiving.value=null;
    toast("已登记实收，可在账本核对");busy.value="";await read();
- }catch{}finally{busy.value=""}
+ }catch(e){receiptError.value=e.message}finally{busy.value=""}
 }
 watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";name.value=v;state.cartLabel=""}});
 </script>
 <template>
-<section>
+<section class="purchase-page">
   <div class="page-title">
     <div><h1>采购与收货</h1><p>从缺料到采购方案，按实际到货数量分批入库。</p></div>
     <button class="btn" @click="config=!config"><span :class="['live-dot',{muted:!studio}]"></span>PartsStudio · {{net}}<svg class="ic ic-sm"><use href="#i-chevron-down"/></svg></button>
@@ -167,7 +216,7 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
     <p v-if="linkError" class="bad">{{linkError}}</p>
     <p v-if="studio" class="hint">本地目录 {{number(studio.catalog.parts)}} 款 · {{studio.catalog.brands}} 个品牌 · 数据构建于 {{studio.catalog.builtAt?.slice(0,10)}}</p>
   </div>
-  <div class="tabbar">
+  <div class="tabbar" role="group" aria-label="采购视图">
     <button :class="{current:tab==='cart'}" @click="tab='cart'">采购清单 <em>{{state.cart.length}}</em></button>
     <button v-if="stage" :class="{current:tab==='stage'}" @click="tab='stage'">方案预览</button>
     <button :class="{current:tab==='receive'}" @click="tab='receive';connect()">项目收货</button>
@@ -180,29 +229,47 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
       <button class="btn btn-sm" :disabled="!state.cart.length" @click="exportList">导出清单</button>
       <button class="btn btn-sm btn-ghost" v-if="state.cart.length" @click="clear">清空</button>
       <span class="spacer"></span>
-      <small>{{saved}}</small>
+      <small role="status" :class="{warn:state.cartConflict||cartError}">{{cartError||saved}}</small>
       <button class="link" v-if="!state.cartReady||state.cartConflict" @click="resetCart">重新读取</button>
       <button class="link" v-else-if="state.cartDirty&&!state.cartBusy" @click="flushCart">重试保存</button>
     </div>
+    <div v-if="state.cartConflict" class="notice" role="alert">另一窗口已更新清单。本页修改尚未保存，请先核对，再决定是否重新读取。</div>
+    <div class="cart-overview actions" v-if="state.cart.length||removed">
+      <template v-if="state.cart.length">
+        <span><b>{{number(total)}}</b> 件需求</span>
+        <span class="small-meter" aria-hidden="true"><i :style="{width:100*(1-remaining/state.cart.length)+'%'}"></i></span>
+        <span>{{state.cart.length-remaining}} / {{state.cart.length}} 行已填料号和数量</span>
+        <button class="link" v-if="remaining" @click="nextIssue">定位未填项 →</button>
+      </template>
+      <span class="spacer"></span>
+      <span v-if="removed" role="status">已移除 {{removed.item.name||removed.item.code||'空行'}} <button class="link" @click="restoreLine">撤销移除</button></span>
+    </div>
     <div v-if="state.cart.length" class="table-wrap">
-      <table class="item-table cart-table">
+      <table ref="cartTable" class="item-table cart-table">
         <thead><tr><th>型号 / 名称</th><th>封装</th><th>品牌与规格</th><th>数量</th><th>立创 C 编码</th><th>操作</th></tr></thead>
         <tbody><tr v-for="(it,i) in state.cart" :key="i">
           <td data-caption="名称"><input v-model.trim="it.name" class="cell-input" @input="edit(it,'name')" placeholder="型号" aria-label="采购型号">
-            <small v-if="it.confirmedModel&&it.confirmedModel!==it.name">已选 {{it.confirmedModel}}</small></td>
+            <small v-if="it.confirmedModel&&it.confirmedModel!==it.name">已选 {{it.confirmedModel}}</small>
+            <details v-if="it.sources?.length">
+              <summary>{{it.sources.length}} 条需求来源</summary>
+              <small v-for="(s,j) in it.sources" :key="j">{{s.label}} {{s.kind==='bom'?'· 批次 '+s.batchId.slice(-6)+' 第 '+(s.rootIndex+1)+' 行':''}} × {{s.qty}}</small>
+              <small v-if="it.qty>sourceTotal(it)">手工数量 × {{it.qty-sourceTotal(it)}}</small>
+              <small>手工减量先减手工数量，再从最后一条来源扣减。</small>
+            </details></td>
           <td data-caption="封装"><input v-model.trim="it.package" class="cell-input" @input="edit(it,'package')" placeholder="封装" aria-label="采购封装"></td>
           <td data-caption="品牌与规格"><input v-model.trim="it.brand" class="cell-input" @input="edit(it,'brand')" placeholder="品牌" aria-label="采购品牌"><input v-model.trim="it.spec" class="cell-input" @input="edit(it,'spec')" placeholder="规格" aria-label="采购规格"></td>
-          <td data-caption="数量"><input v-model.number="it.qty" class="cell-input short" @input="markCart" type="number" min="1" aria-label="采购数量"></td>
-          <td data-caption="立创 C 编码"><div class="actions"><input class="cell-input code-col" :value="it.code" @input="it.code=$event.target.value.trim().toUpperCase();it.confirmedModel='';markCart()" placeholder="C 编码" aria-label="立创编码">
+          <td data-caption="数量"><input v-model.number="it.qty" :aria-invalid="!quantity(it.qty)" class="cell-input short" @input="markCart" @change="resizeSources(it);markCart()" type="number" min="1" aria-label="采购数量"></td>
+          <td data-caption="立创 C 编码"><div class="actions"><input class="cell-input code-col" :aria-invalid="!!it.code&&!codeOK(it)" :value="it.code" @input="it.code=$event.target.value.trim().toUpperCase();it.confirmedModel='';markCart()" placeholder="C 编码" aria-label="立创编码">
           <button class="link" :disabled="!!busy||!studio" @click="lookup(it)">匹配</button></div></td>
           <td data-caption=""><div class="actions">
             <button class="link" :disabled="!it.name" @click="findFriend(it,it.qty)">找好友</button>
             <button class="link" :disabled="!!busy||!it.name" @click="tb(it)">淘宝比价</button>
-            <button class="iconbtn" title="移除" @click="state.cart.splice(i,1);markCart()">×</button>
+            <button class="iconbtn" :aria-label="'移除 '+(it.name||it.code||'空行')" title="移除" @click="removeAt(i)">×</button>
           </div></td>
         </tr></tbody>
       </table>
     </div>
+    <div v-else-if="!state.cartReady" class="panel blank" role="status">{{cartError||"正在读取采购清单…"}}</div>
     <div v-else class="panel blank"><svg class="ic"><use href="#i-cart"/></svg><b>采购清单为空</b><p>从 BOM 缺料或补货提醒加入，也可以手动填写。</p>
       <div class="actions"><button class="link" @click="go('outbound')">去核料 →</button><button class="link" @click="go('lowstock')">去补货 →</button></div>
     </div>
@@ -228,21 +295,22 @@ watch(()=>state.cartLabel,v=>{if(v&&state.page==="purchase"){tab.value="cart";na
   <template v-else>
     <div class="sheet breathing">
       <div class="actions">
-        <select v-model="project" :disabled="!!busy" class="grow" aria-label="选择工作台项目" @change="receiving=null"><option value="">选择已应用方案的 PartsStudio 项目</option><option v-for="p in studio?.projects||[]" :key="p.id" :value="p.id">{{p.name}} · {{p.items}} 行 · {{p.updatedAt?.slice(0,10)}} · {{p.id.slice(0,6)}}</option></select>
+        <select :value="project" :disabled="!!busy" class="grow" aria-label="选择工作台项目" @change="switchProject"><option value="">选择已应用方案的 PartsStudio 项目</option><option v-for="p in studio?.projects||[]" :key="p.id" :value="p.id">{{p.name}} · {{p.items}} 行 · {{p.updatedAt?.slice(0,10)}} · {{p.id.slice(0,6)}}</option></select>
         <button class="btn" :disabled="!!busy" @click="connect">刷新项目</button><button class="btn btn-blue" :disabled="!project||!!busy||!studio" @click="read">{{busy==='read'?'读取中…':'读取已保存清单'}}</button>
       </div>
       <p class="hint">只登记实际到货的数量。已收数按当前仓库、项目和工作台明细记录，跨仓库或工作台删除后重建的明细请自行核对。</p>
     </div>
+    <p v-if="receiptError" role="alert" class="notice bad">{{receiptError}} <button class="link" :disabled="!!busy" @click="read">重新读取</button></p>
     <template v-if="receiving">
       <p class="warn" v-if="receiving.warning">{{receiving.warning}}</p>
       <StudioRisk :plan="receiving" :key="receiving.sheet"/>
-      <div class="actions breathing"><b>{{receiving.name}}</b><span class="spacer"></span><button class="btn btn-sm" @click="receiveAll">填入全部未收数</button><button class="btn btn-blue btn-sm" :disabled="!!busy||!itemsIn.length" @click="receive">确认实收</button></div>
+      <div class="actions breathing"><b>{{receiving.name}}</b><span role="status">{{openQty?"待收 "+number(openQty)+" 件 · 本次 "+number(receiptQty)+" 件":"已全部收货"}}</span><span class="spacer"></span><button class="btn btn-sm" :disabled="!!busy||!openQty" @click="receiveAll">填入全部未收数</button><button class="btn btn-blue btn-sm" :disabled="!!busy||!itemsIn.length" @click="receive">{{busy==="receive"?"正在入库…":"确认实收"}}</button></div>
       <div class="table-wrap">
-        <table><thead><tr><th>批次 / 料号</th><th>配单量</th><th>已收</th><th>本次实收</th><th>分类</th><th>库位</th></tr></thead>
+        <table class="receipt-items"><thead><tr><th>批次 / 料号</th><th>配单量</th><th>已收</th><th>本次实收</th><th>分类</th><th>库位</th></tr></thead>
           <tbody><tr v-for="it in receiving.items" :key="it.receipt">
-            <td>{{it.model}} · {{it.code}}<small>{{it.batchName}} · {{it.package}} · {{it.brand}}</small></td><td>{{it.actualQuantity}}</td><td :class="{good:it.received===it.actualQuantity,warn:it.received>it.actualQuantity}">{{it.received}}</td>
-            <td><input type="number" class="short" v-model.number="it.qty" min="0" :max="Math.max(0,it.actualQuantity-it.received)" :disabled="it.received>=it.actualQuantity" aria-label="本次实收"></td>
-            <td class="receipt-category"><CategoryPicker v-model="it.sub" :item="it" with-uncat @update:model-value="it.manual=true"/><small>{{it.manual?"手动选择":it.categoryReason}}</small></td><td><input class="short" v-model.trim="it.location" placeholder="库位"></td>
+            <td data-caption="批次 / 料号">{{it.model}} · {{it.code}}<small>{{[it.batchName,it.package,it.brand].filter(Boolean).join(" · ")}}</small></td><td data-caption="配单量">{{it.actualQuantity}}</td><td data-caption="已收" :class="{good:it.received===it.actualQuantity,warn:it.received>it.actualQuantity}">{{it.received}}</td>
+            <td data-caption="本次实收"><input type="number" class="short" v-model.number="it.qty" min="0" :max="Math.max(0,it.actualQuantity-it.received)" :disabled="!!busy||it.received>=it.actualQuantity" aria-label="本次实收"></td>
+            <td class="receipt-category" data-caption="分类"><CategoryPicker v-model="it.sub" :item="it" with-uncat @update:model-value="it.manual=true"/><small>{{it.manual?"手动选择":it.categoryReason}}</small></td><td data-caption="库位"><input class="short" v-model.trim="it.location" aria-label="收货库位" placeholder="库位" :disabled="!!busy"></td>
           </tr></tbody>
         </table>
       </div>

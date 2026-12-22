@@ -1,11 +1,12 @@
 <script setup>
-import {computed,ref,watch,onActivated} from "vue";
+import {computed,ref,watch,onActivated,nextTick} from "vue";
 import {post} from "../api.js";
 import {state,toast,changed,go,ask,findFriend} from "../state.js";
-import {appendCart,clone,quantity,partText,localTime,loadSocial} from "../flows.js";
+import {appendCart,newId,openBom,clone,quantity,partText,localTime,loadSocial,number} from "../flows.js";
 import ParseInput from "../components/ParseInput.vue";
 import Modal from "../components/Modal.vue";
 import {useCoverage} from "../components/stock.js";
+import "../styles/project-polish.css";
 const borrowReport=ref(null),revision=ref("");
 watch(()=>JSON.stringify([state.inbox?.sharedVersion,state.inbox?.offline,state.inbox?.expires,state.inbox?.friends?.map(f=>[f.id,f.received])]),()=>borrowReport.value=null);
 watch(borrowReport,(info,_,cleanup)=>{
@@ -15,27 +16,68 @@ watch(borrowReport,(info,_,cleanup)=>{
 });
 const rows=ref([]),pid=ref(""),name=ref(""),source=ref(""),copies=ref(1),held=ref(false),remaining=ref("");
 const plan=ref(null), busy=ref(false), editing=ref(null), onlyMissing=ref(false), showInput=ref(true), note=ref(""), dirty=ref(false);
-const valid=computed(()=>rows.value.length&&quantity(copies.value)&&rows.value.every(r=>quantity(r.item.qty)&&String(r.item.name||"").trim()));
+const draftId=ref(newId()),conflicts=ref([]);
+const calculating=ref(false), planError=ref(""), saveError=ref(""), sheet=ref(), projectName=ref(), editForm=ref();
+const friendCount=computed(()=>plan.value?.results.reduce((n,r)=>n+r.friendQty,0)||0);
+const localCount=computed(()=>plan.value?.lines.reduce((n,r)=>n+r.qty,0)||0);
+const total=computed(()=>plan.value?.results.reduce((n,r)=>n+r.need,0)||0);
+const share=n=>total.value?100*n/total.value+"%":"0%";
+const invalidIndex=computed(()=>rows.value.findIndex(r=>!quantity(r.item.qty)||!String(r.item.name||"").trim()));
+const valid=computed(()=>!conflicts.value.length&&rows.value.length&&quantity(copies.value)&&rows.value.every(r=>quantity(r.item.qty)&&String(r.item.name||"").trim()));
 const shortage=computed(()=>plan.value?.results.filter(r=>r.missing)||[]);
 const {results:coverage,choose:useFriend}=useCoverage(computed(()=>
   (plan.value?.results||[]).flatMap((r,index)=>r.missing?[{index,item:r.item,qty:r.missing}]:[])));
-const locked=computed(()=>held.value||!!remaining.value);
-function payload(){return {id:pid.value,revision:revision.value,name:name.value.trim(),source:source.value,copies:copies.value,items:rows.value,remaining:remaining.value}}
+const locked=computed(()=>held.value||!!remaining.value||!!conflicts.value.length);
+const issueReason=computed(()=>{
+ if(!valid.value)return "请先修正标记的需求";
+ if(!plan.value||calculating.value)return "请先完成核料";
+ if(pid.value&&dirty.value)return "请先更新项目，再预留或出库";
+ if(!localCount.value&&!friendCount.value)return "暂无可领物料，可更换库位、找好友或加入采购";
+ return "";
+});
+const reserveReason=computed(()=>!pid.value?"保存项目后可预留库存":dirty.value?"请先更新项目":
+ !localCount.value?"预留需要可分配的本机库存":"");
+function focusInvalid(){
+ if(!quantity(copies.value))return sheet.value?.querySelector('[aria-label="计划套数"]')?.focus();
+ const i=invalidIndex.value;
+ if(i<0)return;
+ if(!String(rows.value[i].item.name||"").trim())edit(i);
+ else sheet.value?.querySelectorAll('.bom-table input')[i]?.focus();
+}
+watch(editing,async current=>{
+ if(!current)return;
+ await nextTick();
+ editForm.value?.querySelector("input")?.select();
+});
+function payload(){return {id:pid.value,draftId:draftId.value,revision:revision.value,name:name.value.trim(),source:source.value,copies:copies.value,items:rows.value,remaining:remaining.value}}
 let seq=0;
 async function calculate(){
-  if(!valid.value){plan.value=null;return}
   const n=++seq;
+  planError.value="";
+  if(!valid.value){plan.value=null;calculating.value=false;onlyMissing.value=false;return}
+  calculating.value=true;
   try{
-    const res=await post("/api/boms/plan",payload());
-    if(n===seq)plan.value=res;
-  }catch{if(n===seq)plan.value=null}
+    const res=await post("/api/boms/plan",payload(),{quiet:true});
+    if(n!==seq)return;
+    plan.value=res;
+    if(!res.shortage)onlyMissing.value=false;
+  }catch(e){
+    if(n===seq){plan.value=null;onlyMissing.value=false;planError.value=e.message}
+  }finally{if(n===seq)calculating.value=false}
 }
-function invalidate(){borrowReport.value=null;seq++;plan.value=null;dirty.value=true;onlyMissing.value=false}
+function invalidate(mark=true){
+ borrowReport.value=null;seq++;plan.value=null;calculating.value=false;
+ planError.value="";saveError.value="";
+ if(mark)dirty.value=true;
+ onlyMissing.value=false;
+}
 function reset(b={}){
+ draftId.value=newId();conflicts.value=b.excelConflicts||[];
  invalidate();rows.value=clone(b.items||[]);pid.value=b.id||"";revision.value=b.revision||"";name.value=b.name||"";source.value=b.source||"手工录入";
  held.value=!!b.held;copies.value=b.copies||1;remaining.value=b.remaining||"";showInput.value=!rows.value.length;
  note.value="";dirty.value=false;editing.value=null;
  if(rows.value.length)calculate();
+ else nextTick(()=>projectName.value?.focus());
 }
 async function fresh(){
  if(!dirty.value||await ask("清空当前未保存的编辑，新建一份需求？"))reset();
@@ -47,7 +89,7 @@ watch(()=>state.bom,async b=>{
  reset(b);
 },{immediate:true});
 watch(()=>state.dataVersion,()=>{if(state.page==="outbound"&&valid.value&&!busy.value)calculate()});
-onActivated(()=>{if(valid.value&&!busy.value&&!state.bom)calculate()});
+onActivated(()=>{if(valid.value&&!calculating.value&&!busy.value&&!state.bom)calculate()});
 async function parsed(res,kind){
  if(locked.value)return;
  const add=(res.items||[]).map(item=>({item:{...item,qty:item.inferred_qty?"":item.qty},selected:{}}));
@@ -92,22 +134,38 @@ async function choose(i,e){
    if(c.match_type==="similar"&&!await ask("此候选需要人工核对。\n"+c.name+" · "+partText(c)+"\n"+c.pkg_note+"\n确认允许本行使用这项替代料？",{okText:"确认替代"}))return;
    sel={subcat:c.subcat,key:c.key,approved:c.match_type==="similar",snapshot:{name:c.name,brand:c.brand,package:c.package,spec:c.spec,location:c.location,qty:c.qty}};
  }
- rows.value[i].selected=sel;invalidate();calculate();
+ const filtered=onlyMissing.value;
+ rows.value[i].selected=sel;invalidate();await calculate();
+ if(filtered&&plan.value?.shortage)onlyMissing.value=true;
+ await nextTick();
+ const selected=sheet.value?.querySelector('[data-row="'+i+'"] select');
+ (selected||sheet.value?.querySelector(".bom-table select")||sheet.value?.querySelector(".project-actions button"))?.focus({preventScroll:true});
+}
+async function reconcile(mode){
+ const message=mode==="sheet"?"按 Excel 可见列更新项目，变更物料或匹配快照的行需重选库存。":"用保存记录恢复项目表，放弃表格中的这些改动。";
+ if(!await ask(message,{okText:"确认并保存"}))return;
+ busy.value=true;
+ try{
+   await post("/api/boms/save",{id:pid.value,revision:revision.value,resolveExcel:mode});
+   changed();dirty.value=false;await openBom({id:pid.value});toast("已核对项目表");
+ }catch{}finally{busy.value=false}
 }
 async function save(){
- if(!name.value.trim())return toast("请输入项目名称","error");
- busy.value=true;
+ if(locked.value||busy.value||!valid.value)return;
+ if(!name.value.trim()){projectName.value?.focus();return toast("请输入项目名称","error")}
+ busy.value=true;saveError.value="";
  try{
    const r=await post("/api/boms/save",payload());
    pid.value=r.id;revision.value=r.revision;dirty.value=false;changed();await calculate();toast("已按单板用量保存项目 · "+copies.value+" 套");
- }catch{}finally{busy.value=false}
+ }catch(e){saveError.value=e.message}finally{busy.value=false}
 }
 async function apply(action){
+ if(busy.value||action!=="release"&&issueReason.value)return;
  const labels={reserve:"预留可用库存",release:"释放预留",issue:"整单出库",partial:"部分出库"};
- const qty=plan.value?.lines.reduce((s,l)=>s+l.qty,0)||0;
+ const qty=localCount.value;
  const desc={release:"其他项目将可以使用这些库存。",reserve:"预留 "+qty+" 件，库存总量不变。",issue:"将扣减 "+qty+" 件库存。",partial:"先扣减 "+qty+" 件，剩余 "+plan.value?.shortage+" 件保存在「BOM 项目 → 待补领」。"};
  const p={...clone(payload()),digest:plan.value?.digest,action};
- if(!await ask((name.value||"临时需求")+" · "+labels[action]+"\n"+desc[action],{okText:labels[action]}))return;
+ if(!await ask((name.value||"临时需求")+" · "+labels[action]+"\n"+desc[action]+(friendCount.value&&["issue","partial"].includes(action)?"\n好友已实领 "+friendCount.value+" 件，不重复扣本机库存。":""),{okText:labels[action]}))return;
  busy.value=true;
  try{
    const r=await post("/api/boms/action",p);changed();toast(r.message);
@@ -124,87 +182,135 @@ async function checkFriends(){
    // 手动核对时先刷新授权和共享箱，自动补料建议始终直接查本机。
    if(!state.user.offline)await loadSocial();
    const info=await post("/api/social/match_local",{needs});
-   if(plan.value?.digest===signature)borrowReport.value={...info,needs};
+   if(plan.value?.digest===signature)borrowReport.value={...info,needs,signature};
  }catch{}finally{busy.value=false}
 }
 function openOffer(i){
  const x=borrowReport.value;
  borrowReport.value=null;
- findFriend(x.needs[i],x.results[i].available||x.needs[i].qty);
+ if(x.signature!==plan.value?.digest)return toast("需求已变更，请重新核料","error");
+ const row=plan.value.results.indexOf(shortage.value[i]);
+ findFriend(x.needs[i],x.results[i].available||x.needs[i].qty,binding(row));
 }
-function toCart(){appendCart(shortage.value.map(r=>({...r.item,code:r.supplierCode,qty:r.missing})),name.value)}
+function binding(i){
+ if(!plan.value||i<0||pid.value&&dirty.value)return null;
+ return {...clone(payload()),digest:plan.value.digest,rowIndex:i};
+}
+function toCart(){
+ const p=plan.value;
+ if(!p||busy.value||calculating.value)return;
+ appendCart(p.results.flatMap((r,i)=>r.missing?[{...r.item,code:r.supplierCode,qty:r.missing,
+   batchId:p.batchId,rootIndex:p.rootIndices[i]}]:[]),name.value);
+}
 const fields=[["name","型号 / 数值"],["brand","品牌"],["package","封装"],["qty","单板用量"],["spec","规格参数"],["code","立创 C 编码"],["refs","位号"]];
 </script>
 <template>
-<section>
-  <div class="page-title"><div><h1>核料出库</h1><p>每行填单板用量。系统按套数合计，优先分配完全匹配的库存。</p></div>
-    <div class="actions"><button class="btn" @click="go('boms')">打开项目</button><button class="btn" @click="fresh">新建需求</button></div>
+<section ref="sheet" class="project-sheet">
+  <div class="page-title"><div><h1>核料出库</h1>
+    <p v-if="remaining">按上次未领的总量补领。数量已锁定，可更换库位或确认替代料。</p>
+    <p v-else-if="held">本批已预留库存，释放后可修改需求与套数。</p>
+    <p v-else>每行填单板用量，按计划套数合计。相近物料需先确认替代。</p></div>
+    <div class="actions"><button class="btn" :disabled="busy" @click="go('boms')">打开项目</button><button class="btn" :disabled="busy" @click="fresh">新建需求</button></div>
   </div>
   <div class="sheet">
-    <div class="actions">
-      <input v-model="name" class="grow" placeholder="项目名称" aria-label="项目名称" :disabled="locked" @input="dirty=true">
-      <label class="inline">{{remaining?"待补领":"计划套数"}} <input v-model.number="copies" class="short" type="number" min="1" aria-label="计划套数" :disabled="locked" @input="plan=null;seq++;onlyMissing=false" @change="calculate"></label>
-      <button v-if="!locked" class="btn" @click="edit()">＋ 手动添加</button>
-      <button v-if="rows.length&&!locked" class="btn" @click="showInput=!showInput">{{showInput?"收起导入":"追加导入"}}</button>
+    <div class="actions project-fields">
+      <template v-if="locked"><strong class="grow">{{name}}</strong>
+        <span v-if="remaining" class="tag amber">待补领</span><span v-else-if="held" class="tag green">已预留 · {{copies}} 套</span>
+      </template>
+      <template v-else>
+        <input v-model="name" ref="projectName" class="grow" placeholder="项目名称" aria-label="项目名称" :disabled="busy" @input="dirty=true;saveError=''" @keydown.enter.prevent="save">
+        <label class="inline">计划套数 <input v-model.number="copies" class="short" type="number" min="1" aria-label="计划套数" :disabled="busy" :aria-invalid="!quantity(copies)" @input="invalidate(false)" @change="calculate" @keydown.enter.prevent="$event.target.blur()"></label>
+      </template>
+      <button v-if="!locked" class="btn" :disabled="busy" @click="edit()">＋ 手动添加</button>
+      <button v-if="rows.length&&!locked" class="btn" :disabled="busy" :aria-expanded="showInput" @click="showInput=!showInput">{{showInput?"收起导入":"追加导入"}}</button>
       <button v-if="!locked" class="btn btn-blue" :disabled="busy||!valid" @click="save">{{pid?"更新项目":"保存项目"}}</button>
     </div>
+    <p v-if="saveError" class="warn" role="alert">{{saveError}} <button class="link" @click="go('boms')">核对已保存项目</button></p>
     <ParseInput v-if="showInput&&!locked" placeholder="每行一种物料，例如 10k 0603 2个。也可以导入含型号和数量列的 BOM 表格。" @parsed="parsed"/>
     <p v-if="note" class="hint">{{note}}</p>
-    <p v-if="held" class="notice">本项目已预留库存，修改项目前请先释放预留。</p>
-    <p v-if="remaining" class="notice">正在处理上次未领的数量。这里已经是总缺口，直接按 1 份领用。</p>
+    <div v-if="plan" class="plan-progress" role="status">
+      <div class="plan-totals">
+        <b>{{remaining?"待补领":'需求'}} {{number(total)}} 件</b>
+        <span class="plan-local">本机可配 {{number(localCount)}} 件</span>
+        <span v-if="friendCount" class="plan-friend">好友实领 {{number(friendCount)}} 件</span>
+        <span :class="plan.shortage?'warn':'good'">{{plan.shortage?'缺 '+plan.missing_rows+' 行 · '+plan.shortage+' 件':'全部齐料'}}</span>
+        <small v-if="pid&&!held&&plan.savedCopies!==plan.copies">按 {{plan.copies}} 套试算，项目保存值为 {{plan.savedCopies}} 套</small>
+        <span class="spacer"></span>
+        <small v-if="plan.batchId" class="batch-ref" :title="plan.batchId">批次 {{plan.batchId.slice(-6)}}</small>
+      </div>
+      <div class="plan-track" aria-hidden="true"><span :style="{width:share(localCount)}"></span><span :style="{width:share(friendCount)}"></span></div>
+    </div>
   </div>
-  <template v-if="rows.length">
-    <div class="actions breathing">
-      <template v-if="plan"><b>可做 {{plan.kits}} / {{plan.copies}} 套</b>
-        <span :class="['tag',plan.shortage?'amber':'green']">{{plan.shortage?'缺 '+plan.missing_rows+' 行 · '+plan.shortage+' 件':'全部齐料'}}</span>
+  <div v-if="conflicts.length" class="sheet breathing">
+    <h2>Excel 与项目记录有 {{conflicts.length}} 处差异</h2>
+    <p>请先核对整张表再核料。B 至 G 列用于编辑需求，H 至 N 列是库存快照。变更物料或快照后需重选库存。</p>
+    <div class="table-wrap"><table><thead><tr><th>Excel 行</th><th>字段</th><th>保存记录</th><th>表格可见值</th></tr></thead>
+      <tbody><tr v-for="(c,i) in conflicts" :key="i"><td>{{c.row}}</td><td>{{c.label}}</td><td>{{c.saved||'空'}}</td><td>{{c.visible||'空'}}</td></tr></tbody>
+    </table></div>
+    <div class="actions">
+      <button v-if="held" class="btn" :disabled="busy" @click="apply('release')">释放预留</button>
+      <template v-else>
+        <button class="btn btn-blue" :disabled="busy" @click="reconcile('sheet')">采用表格内容</button>
+        <button class="btn" :disabled="busy" @click="reconcile('saved')">恢复保存记录</button>
+      </template>
+    </div>
+  </div>
+  <template v-else-if="rows.length">
+    <div class="actions project-actions" :aria-busy="calculating||busy">
+      <template v-if="plan"><b>{{remaining?'本批 '+rows.length+' 行':'可做 '+plan.kits+' / '+plan.copies+' 套'}}</b>
         <label v-if="plan.shortage" class="inline"><input type="checkbox" v-model="onlyMissing">只看缺料</label>
       </template>
-      <span v-else-if="!valid" class="warn">有缺失或无效的型号、用量或套数，请先修正标记行。</span>
+      <span v-else-if="!valid" class="warn">请核对{{!quantity(copies)?"计划套数":"第 "+(invalidIndex+1)+" 行的型号和用量"}} <button class="link" @click="focusInvalid">定位</button></span>
+      <span v-if="calculating" role="status" class="hint">核料中…</span>
       <span class="spacer"></span>
-      <button class="btn btn-sm" :disabled="!valid||busy" @click="calculate">重新核料</button>
-      <button v-if="plan?.shortage&&state.user" class="btn btn-sm" :disabled="busy" @click="checkFriends">整单找好友</button>
-      <button v-if="plan?.shortage" class="btn btn-sm" @click="toCart">缺料加入采购</button>
+      <button class="btn btn-sm" :disabled="!valid||busy||calculating" @click="calculate">重新核料</button>
+      <button v-if="plan?.shortage&&state.user" class="btn btn-sm" :disabled="busy||calculating" @click="checkFriends">整单找好友</button>
+      <button v-if="plan?.shortage" class="btn btn-sm" :disabled="busy||calculating" @click="toCart">缺料加入采购</button>
       <button v-if="held" class="btn btn-sm" :disabled="busy" @click="apply('release')">释放预留</button>
-      <button v-else-if="!remaining" class="btn btn-sm" :title="!pid||dirty?'请先保存项目':''" :disabled="busy||!pid||dirty||!plan?.lines.length" @click="apply('reserve')">预留库存</button>
-      <span v-if="pid&&dirty" class="warn">请先更新项目</span>
-      <button class="btn btn-sm btn-blue" :disabled="busy||!!pid&&dirty||!plan?.lines.length" @click="apply(plan?.shortage?'partial':'issue')">{{plan?.shortage?"部分出库":"整单出库"}}</button>
+      <button v-else-if="!remaining" class="btn btn-sm" :title="reserveReason" :disabled="busy||calculating||!!reserveReason" @click="apply('reserve')">预留库存</button>
+      <button class="btn btn-sm btn-blue" :title="issueReason" :disabled="busy||!!issueReason" @click="apply(plan?.shortage?'partial':'issue')">{{plan?.shortage?"部分出库":"整单出库"}}</button>
     </div>
+    <div v-if="planError" role="alert" class="notice">{{planError}} <button class="link" @click="calculate">重试</button></div>
+    <p v-else-if="plan&&!calculating&&(issueReason||!remaining&&!held&&reserveReason)" class="plan-reason">{{issueReason||reserveReason}}</p>
     <div class="table-wrap">
-      <table class="bom-table"><thead><tr><th>需求 / 型号</th><th>封装</th><th>{{remaining?"未领":"单板"}}</th><th>合计</th><th>分配方式与库位</th><th>已配</th><th>缺口</th><th>操作</th></tr></thead>
+      <table class="bom-table"><thead><tr><th>需求 / 型号</th><th>封装</th><th>{{remaining?"未领":"单板"}}</th><th>合计</th><th>分配方式与库位</th><th>本机已配</th><th>缺口</th><th>操作</th></tr></thead>
       <tbody><template v-for="(r,i) in rows" :key="i">
-        <tr v-if="!onlyMissing||result(i)?.missing" :class="{'row-dup':!quantity(r.item.qty)||!r.item.name}">
+        <tr v-if="!onlyMissing||result(i)?.missing" :data-row="i" :class="{'row-dup':!quantity(r.item.qty)||!r.item.name,'project-short':result(i)?.missing}">
           <td data-caption="需求" class="wrap"><b>{{r.item.name||"缺型号"}}</b><small>{{[r.item.brand,r.item.spec,r.item.refs].filter(Boolean).join(" · ")}}</small></td>
           <td data-caption="封装">{{r.item.package||"—"}}</td>
-          <td :data-caption="remaining?'未领':'单板'"><input v-model="r.item.qty" aria-label="单板用量" class="short" type="number" min="1" :disabled="locked" @input="invalidate" @change="calculate"></td>
+          <td :data-caption="remaining?'未领':'单板'"><input v-model="r.item.qty" aria-label="单板用量" class="short" type="number" min="1" :disabled="locked||busy" :aria-invalid="!quantity(r.item.qty)" @input="invalidate()" @change="calculate" @keydown.enter.prevent="$event.target.blur()"></td>
           <td data-caption="合计" class="numeric">{{result(i)?.need??"—"}}</td>
           <td data-caption="分配">
             <template v-if="result(i)">
-              <select :value="choice(i)" aria-label="选择库存" :disabled="locked" @change="choose(i,$event)">
+              <select :value="choice(i)" aria-label="选择库存" :disabled="held||busy||calculating" @change="choose(i,$event)">
                 <option value="auto">自动分配 · 同规格跨库位</option><option value="none">此行暂不领用</option>
                 <option v-if="choice(i)==='review'" value="review" disabled>原绑定已变化，请重新选择</option>
                 <option v-for="(c,j) in result(i).candidates" :key="j" :value="String(j)" :disabled="c.match_type==='blocked'">{{c.match_type==='blocked'?'禁用':c.match_type==='similar'?'待核对':'匹配'}} · {{c.location||c.subcat}} · {{c.name}} {{partText(c)}} · 可用 {{c.qty}} {{c.pkg_note}}</option>
               </select>
               <small v-if="result(i).picks.length" class="good">{{result(i).picks.map(p=>(p.location||p.sub)+' × '+p.qty).join('，')}}</small>
-              <small v-else-if="result(i).review" class="warn">原绑定需复核</small>
+              <small v-else-if="result(i).review" class="warn">{{result(i).reviewReason||"原绑定需复核"}}</small>
+              <small v-else-if="!result(i).missing&&result(i).friendQty" class="good">好友实领已满足本行</small>
+              <small v-else-if="r.selected?.none">已跳过本机分配</small>
               <small v-else>{{result(i).candidates[0]?.pkg_note||"暂无可分配库存"}}</small>
             </template>
             <span v-else>等待核料</span>
           </td>
-          <td data-caption="已配" class="numeric">{{result(i)?.allocated??"—"}}</td>
+          <td data-caption="本机已配" class="numeric">{{result(i)?.allocated??"—"}}
+            <small v-if="result(i)?.friendQty" class="good">好友 {{result(i).friendQty}}</small>
+            <small class="warn" v-if="result(i)?.creditWarning">{{result(i).creditWarning}}</small></td>
           <td data-caption="缺口" :class="{warn:result(i)?.missing}" class="numeric">{{result(i)?.missing??"—"}}</td>
           <td data-caption=""><div class="actions">
-            <button v-if="result(i)?.missing" class="link" @click="useFriend(i,r.item,result(i).missing)">{{coverage[i]?.available?'好友可补 '+coverage[i].available:'找好友'}}</button>
-            <button v-if="!locked" class="link" @click="edit(i)">编辑</button>
-            <button v-if="!locked" class="iconbtn" title="移除行" @click="remove(i)">×</button>
+            <button v-if="result(i)?.missing" class="link" :disabled="busy||calculating" @click="useFriend(i,r.item,result(i).missing,binding(i))">{{coverage[i]?.available?'好友可补 '+coverage[i].available:'找好友'}}</button>
+            <button v-if="!locked" class="link" :disabled="busy" @click="edit(i)">编辑</button>
+            <button v-if="!locked" class="iconbtn" :disabled="busy" :aria-label="'移除第 '+(i+1)+' 行'" title="移除行" @click="remove(i)">×</button>
           </div></td>
         </tr>
       </template></tbody></table>
     </div>
-    <p v-if="!pid||dirty" class="hint">{{remaining?"":"保存项目后可预留库存。"}} 相近型号和未知参数需要人工核对，耐压等参数冲突的候选无法选择。</p>
   </template>
   <Modal v-if="editing" @close="editing=null">
     <h3>{{editing.i<0?"添加需求":"编辑需求"}}</h3>
-    <form class="stack" @submit.prevent="saveEdit">
+    <form ref="editForm" class="stack" @submit.prevent="saveEdit">
       <label v-for="[k,l] in fields" :key="k">{{l}}<input v-model.trim="editing.item[k]" :required="k==='name'||k==='qty'" :type="k==='qty'?'number':'text'" min="1"></label>
       <div class="modal-actions"><button type="button" class="btn" @click="editing=null">取消</button><button class="btn btn-blue">确定</button></div>
     </form>

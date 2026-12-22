@@ -1,0 +1,132 @@
+/* 库存、分类、入库、查账。密集表格保留列头，小屏按记录逐行展示。 */
+.page input.stock-filter{width:clamp(145px,18vw,245px);max-width:100%}
+.restock-page td:first-child,.restock-page td .link.strong,.brands-page td .link,.brands-page .card-name{
+  white-space:normal;overflow-wrap:anywhere;text-align:left
+}
+.restock-page td:first-child{min-width:155px}
+.restock-page .compact-spec{display:none}
+.restock-page td.numeric,.ledger-table .ld-num{font-variant-numeric:tabular-nums;text-align:right}
+.brands-page .card{height:auto;min-width:0;text-align:left}
+.brands-page .card-count{white-space:normal;overflow-wrap:anywhere}
+.ledger-page .ledger-tools{gap:12px}
+.ledger-page .ledger-tools label.inline{flex-direction:row;align-items:center;min-height:32px;letter-spacing:0;font-family:inherit}
+.ledger-page .ledger-tools input[type=checkbox]{min-height:0;width:15px;height:15px;flex:none}
+.ledger-page .ledger-tools label{font-size:var(--fs-sm)}
+.ledger-page .ledger-tools input[type=search]{flex:1 1 190px}
+.ledger-row small,.ledger-detail-table small{display:block;color:var(--text-3)}
+.ledger-table-wrap .ledger-table{min-width:750px}
+.ledger-table-wrap .ld-detail-btn{min-height:28px}
+.ledger-detail-table td{white-space:normal;overflow-wrap:anywhere}
+.stock-editor .item-table td .cell-input{max-width:320px}
+.stock-editor .item-table td.qty-cell{min-width:128px}
+.stock-editor .item-table td.qty-cell small{display:block}
+.stock-editor .item-table td:focus-within,.intake-preview td:focus-within,.shelf-table tr:focus-within td,.ledger-row:focus-within td{
+  background:var(--row-hover)
+}
+.stock-editor .item-table tr:has(> .col-cb input:checked)>td,.ledger-detail-table tr:has(input:checked)>td{
+  background:var(--accent-soft)
+}
+.stock-editor .item-table .qty-step,.stock-editor .item-table .qty-val{min-height:28px}
+.stock-editor .item-table th button{white-space:nowrap}
+.stock-editor .item-table th button:focus-visible,.ledger-table .ld-detail-btn:focus-visible,.shelf-table .part-name:focus-visible{
+  outline:2px solid var(--accent);outline-offset:1px
+}
+.intake-page .intake-preview input[aria-invalid=true]{border-color:var(--warn)}
+.intake-page .intake-preview td small.warn{display:block;white-space:normal}
+.intake-page .intake-preview .cell-ro{white-space:normal;overflow-wrap:anywhere;min-width:158px}
+.intake-page .intake-preview tr.card-empty{opacity:.8}
+.intake-page .intake-preview td input[aria-label="数量"]{min-width:76px}
+.shelf-table .part-name,.ledger-table .ld-detail-btn{transition:color 100ms ease}
+
+@media(max-width:1050px){
+  .restock-page td:is(:nth-child(2),:nth-child(3)),.restock-page th:is(:nth-child(2),:nth-child(3)){display:none}
+  .restock-page td .compact-spec{display:block;white-space:normal;overflow-wrap:anywhere}
+  .ledger-table-wrap .ledger-table>tbody>.ledger-row>td,.ledger-table-wrap .ledger-table>thead>tr>th{padding-inline:8px}
+}
+.ledger-page,.restock-page,.intake-page,.brands-page,.stock-editor,.settings-panes:has(.ledger-table-wrap){container:inventory / inline-size}
+@container inventory (max-width:860px){
+  .page .intake-page .item-toolbar-sep { display:none }
+  .page :is(.brands-page,.intake-page,.restock-page,.stock-editor) .table-wrap tr:is(:hover,:focus-within):not(.row-dup):not(.selected)>td,
+  .ledger-table-wrap .ledger-table tr.ledger-row:is(:hover,:focus-within)>td { background:transparent }
+  .page :is(.brands-page,.intake-page,.restock-page,.stock-editor) .table-wrap tr:is(:hover,:focus-within):not(.row-dup):not(.selected),
+  .ledger-table-wrap .ledger-table tr.ledger-row:is(:hover,:focus-within) { background:var(--row-hover) }
+  .page .brands-page table td:nth-child(4)::before,.page .brands-page table td:nth-child(6)::before { color:var(--text-3);margin-right:6px;font-size:var(--fs-xs) }
+  .page .brands-page table td:nth-child(4)::before { content:"封装" }
+  .page .brands-page table td:nth-child(6)::before { content:"库位" }
+  .page .stock-editor .table-wrap::before,.page .intake-page .table-wrap::before,
+  .page .ledger-table-wrap::before{display:none!important}
+  .page :is(.restock-page,.intake-page,.stock-editor,.brands-page) .table-wrap:has(:is(.item-table,.restock-page table,.brands-page table)),
+  .ledger-page .ledger-table-wrap{max-height:none}
+  .page :is(.restock-page,.brands-page) table,.page :is(.intake-page,.stock-editor) table.item-table,
+  .ledger-table-wrap .ledger-table{display:block;min-width:0;width:100%}
+  :is(.restock-page,.brands-page) table>tbody,:is(.intake-page,.stock-editor) .item-table>tbody,
+  .ledger-table-wrap .ledger-table>tbody{display:block}
+  :is(.restock-page,.brands-page) table>thead,.intake-page .intake-preview>thead,.ledger-table-wrap .ledger-table>thead{
+    position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden
+  }
+  .page .stock-editor .item-table>thead{display:block;background:var(--thead-bg)}
+  .page .stock-editor .item-table>thead>tr{display:flex;align-items:center;gap:4px;overflow:auto}
+  .stock-editor .item-table>thead>tr>th{position:static;padding:9px 6px}
+  .stock-editor .item-table>thead>tr>th:last-child{display:none}
+  :is(.restock-page,.brands-page) table>tbody>tr,:is(.stock-editor,.intake-page) table.item-table>tbody>tr,
+  .ledger-table-wrap .ledger-table>tbody>.ledger-row{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:6px 12px;
+    padding:12px;border-bottom:var(--bd)
+  }
+  .page :is(.stock-editor,.intake-page) table.item-table>tbody>tr>td,
+  .page :is(.restock-page,.brands-page) table>tbody>tr>td,.ledger-table-wrap .ledger-table>tbody>.ledger-row>td{
+    width:auto;min-width:0;max-width:100%;padding:0;border:0;overflow-wrap:anywhere;white-space:normal
+  }
+  .stock-editor td[data-field]::before,.intake-preview td[data-field]::before,.restock-page td.numeric::before{
+    display:block;content:attr(data-field);font-size:var(--fs-xs);color:var(--text-3);margin-bottom:3px
+  }
+  .page :is(.stock-editor,.intake-page) table.item-table>tbody>tr>td.col-cb{text-align:left;grid-column:1/-1}
+  .page :is(.stock-editor,.intake-page) table.item-table>tbody>tr>td.col-cb:has(input)::after{
+    content:"选中";font-size:var(--fs-xs);margin-left:6px;color:var(--text-2)
+  }
+  :is(.stock-editor,.intake-page) .item-table .cell-input{background:var(--surface);border:var(--bd);max-width:none;min-width:0}
+  :is(.stock-editor,.intake-page) .item-table .cell-input:focus{border-color:var(--accent)}
+  :is(.stock-editor,.intake-page) .item-table td:is(.cell-ro,.ld-empty,[colspan]),.stock-editor .item-table td:nth-child(2),
+  .intake-page .intake-preview td:is(:nth-child(2),:nth-child(3)),.stock-editor .item-table td:last-child{grid-column:1/-1}
+  .intake-page .intake-preview td:nth-child(2) :is(.smart-pick,.cat-why){width:100%;max-width:100%}
+  .page .intake-page .intake-preview>tbody>tr>td.col-cb{grid-column:1;grid-row:1}
+  .page .intake-page .intake-preview>tbody>tr>td:last-child{grid-column:2;grid-row:1;justify-self:end}
+  .page .intake-page .intake-preview td.col-cb:has(input)::after{content:"入库"}
+  .stock-editor .item-table td.qty-cell button{min-height:32px}
+  .stock-editor .item-table td.qty-cell{white-space:nowrap}
+  .stock-editor .item-table td.qty-cell .qty-val{min-width:42px}
+  .stock-editor .item-table tr:has(.col-cb input:checked){background:var(--accent-soft)}
+  .stock-editor .item-table tr:has(> .col-cb input:checked)>td{background:transparent}
+  .page .restock-page table>tbody>tr{grid-template-columns:minmax(0,1fr) auto;align-items:start}
+  .restock-page table td:nth-child(4){display:none}
+  .restock-page table td:nth-child(1){grid-row:1/3}
+  .restock-page table td:nth-child(5)::before{content:"在库 / 阈值"}
+  .restock-page table td:nth-child(6)::before{content:"需补";display:inline;margin-right:5px}
+  .restock-page table td:last-child{grid-column:1/-1}
+  .restock-page table td:last-child .actions{flex-wrap:wrap;gap:15px;justify-content:flex-end}
+  .restock-page table .link{min-height:30px}
+  .restock-page .actions input.stock-filter{order:4;flex:1 1 100%}
+  .brands-page table td:nth-child(3){grid-row:1;grid-column:1/-1}
+  .brands-page table td:nth-child(5)::after{content:" 件"}
+  .brands-page table td:nth-child(7){grid-column:1/-1;color:var(--text-3)}
+  .ledger-table-wrap .ledger-table>tbody>.ledger-row{grid-template-columns:minmax(0,1fr) auto auto}
+  .ledger-table-wrap .ledger-table .ld-time{grid-column:1/3}
+  .ledger-table-wrap .ledger-table .ld-action{text-align:right}
+  .ledger-table-wrap .ledger-table .ld-total{grid-column:2/4;font-size:var(--fs-base)}
+  .ledger-table-wrap .ledger-table .ld-detail-wrap.open,.ledger-table-wrap .ledger-table .ld-detail-wrap.open>td{display:block}
+  .ledger-table-wrap .ledger-table .ld-detail-wrap.open>td{padding:7px!important;white-space:normal}
+  .ledger-table-wrap .ledger-detail-table{width:100%;min-width:0}
+  .ledger-table-wrap .ledger-detail-table :is(td,th){font-size:var(--fs-xs);padding:5px 3px;white-space:normal}
+  .ledger-table-wrap .ledger-detail-table .ld-note{display:block;margin:0}
+  .ledger-page .ledger-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:9px;padding:12px}
+  .ledger-page .ledger-tools :is(input:not([type=checkbox]),select){min-width:0;width:100%;max-width:100%}
+  .ledger-page .ledger-tools input[type=search]{grid-column:1/-1;grid-row:1}
+  .ledger-page .ledger-tools button[type=submit]{grid-column:2}
+}
+@media(max-width:370px){
+  .page .stock-editor .item-table td.qty-cell{grid-column:1/-1}
+  .page .intake-page .mode-seg{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){
+  .shelf-table .part-name,.ledger-table .ld-detail-btn{transition:none}
+}

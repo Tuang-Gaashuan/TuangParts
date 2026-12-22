@@ -1,8 +1,8 @@
 <script setup>
 import {ref,computed,onActivated,watch} from "vue"
 import {state,ask,go,toast} from "../state.js"
-import {get,post,DESKTOP} from "../api.js"
-import {flushCart,loadCart,number,appendCart,stamp} from "../flows.js"
+import {post,DESKTOP} from "../api.js"
+import {flushCart,loadCart,number,stamp} from "../flows.js"
 import {center,native,money,shortMoney,startStudio} from "../market.js"
 import Modal from "../components/Modal.vue"
 import Checkout from "../components/Checkout.vue"
@@ -42,12 +42,17 @@ let seq=0,est=0
 watch([q,tab,filter],()=>page.value=1)
 function jump(){tab.value=state.marketTab||"matches";page.value=1;filter.value="all";q.value=""}
 watch(()=>state.marketJump,jump)
-onActivated(async()=>{jump();await loadCart();await load("auto")})
+let opened=false
+onActivated(async()=>{
+ if(!opened){jump();opened=true}
+ if(!await loadCart()){failure.value="无法读取采购清单，请重新读取。";return}
+ await load("auto")
+})
 async function load(refresh="cache",autoQuote=true){
  const k=++seq
  busy.value=true;failure.value=""
  try{
-   if(state.cartDirty)await flushCart()
+   if(!state.cartReady&&!await loadCart()||!await flushCart())throw new Error("采购清单未保存，请先回到采购页处理。")
    const d=await post("/api/market/read",{refresh},{quiet:true})
    if(k!==seq)return
    board.value=d;state.marketCount=d.stale||d.prefs.mode==="off"?0:d.relevant
@@ -98,19 +103,23 @@ function row(c){return board.value.needs.items.filter(x=>x.source!=="cart"&&c.ma
    <button class="btn btn-blue" @click="center">去商城领券 <svg class="ic ic-sm"><use href="#i-external"/></svg></button>
   </div>
  </div>
- <p v-if="failure" class="notice bad">{{failure}} <button class="link" @click="load()">重试</button></p>
+ <p v-if="failure" role="alert" class="notice bad">{{failure}} <button class="link" @click="load()">重试</button></p>
  <p v-if="!board&&!failure" class="hint">正在核对优惠与本机库存…</p>
  <template v-if="board">
   <div class="notice" v-if="board.problem||board.stale&&board.fetchedAt">{{board.problem}} {{board.stale?"活动记录超过 24 小时或时间有误，已暂停抵扣和提醒。":"仍在使用上次记录。"}}</div>
   <div class="notice" v-if="urgent">{{urgent}} 张已领券将在 48 小时内到期。 <button class="link" @click="tab='held';q=''">查看已领</button></div>
   <div class="market-layout">
-   <div class="coupon-book">
+   <div class="coupon-book" :aria-busy="busy">
     <div class="market-tabs" role="group" aria-label="优惠券筛选">
      <button v-for="t in groups" :key="t.id" @click="tab=t.id;q='';filter='all'" :aria-pressed="t.id===tab">{{t.title}} <em>{{number(t.items.length)}}</em></button>
     </div>
     <div class="deal-find">
       <label><svg class="ic"><use href="#i-search"/></svg><input v-model="q" type="search" aria-label="查找品牌券" placeholder="搜品牌、券名或匹配的元件"></label>
       <button class="btn btn-sm" :aria-pressed="filter==='watch'" @click="filter=filter==='watch'?'all':'watch'">{{filter==='watch'?"✓ ":""}}只看关注 {{board.prefs.watched.length||""}}</button>
+    </div>
+    <div class="search-status actions" v-if="q||filter!=='all'">
+      <span role="status">筛出 {{results.length}} / {{current.length}} 张券</span>
+      <button class="link" @click="q='';filter='all'">清除筛选</button>
     </div>
     <p class="deal-caption" v-if="tab==='matches'">品牌一致的物料会出现在这里。核准料号和类目后才能判断是否达标。</p>
     <p class="deal-caption" v-else-if="tab==='bargains'">满减门槛扣去面额后不超过 5 元，且面额至少占门槛的 60%。</p>
@@ -120,7 +129,7 @@ function row(c){return board.value.needs.items.filter(x=>x.source!=="cart"&&c.ma
      <button class="value-stub" @click="qual=c" :aria-label="c.name+' 条件'"><strong>{{shortMoney(c.amount)}}</strong><span>满 {{shortMoney(c.threshold)}} 可用</span></button>
      <div class="deal-mid">
       <div><button class="deal-brand" @click="qual=c">{{c.brand}}</button>
-       <button class="star-brand" :title="c.watched?'取消关注':'关注品牌'" :aria-label="(c.watched?'取消关注':'关注')+c.brand" :aria-pressed="c.watched" @click="save({key:c.key,watch:!c.watched})">{{c.watched?"★":"☆"}}</button>
+       <button class="star-brand" :disabled="busy" :title="c.watched?'取消关注':'关注品牌'" :aria-label="(c.watched?'取消关注':'关注')+c.brand" :aria-pressed="c.watched" @click="save({key:c.key,watch:!c.watched})">{{c.watched?"★":"☆"}}</button>
        <span v-if="c.blocked||c.condition" class="deal-limited">{{c.blocked||c.condition}}</span>
       </div>
       <button v-if="c.matches.length" class="deal-tie" @click="qual=c">{{c.matches[0].label}} · {{c.matches[0].name}} × {{c.matches[0].qty}} {{c.matches.length>1?'等 '+c.matches.length+' 项':''}}</button>
@@ -128,16 +137,16 @@ function row(c){return board.value.needs.items.filter(x=>x.source!=="cart"&&c.ma
       <small :class="{warn:c.expiring}">{{c.end.slice(5,10).replace('-',' 月 ')}} 日 {{c.end.slice(11,16)}} 截止{{c.expiring?" · 即将到期":""}}</small>
      </div>
      <div class="deal-controls">
-      <template v-if="c.mark==='held'"><b class="good">✓ 已领</b><button class="link" @click="mark(c,'used')">标为已用</button></template>
-      <template v-else-if="c.mark==='public'"><button class="btn btn-sm" :disabled="!!c.blocked||busy" @click="mark(c,'held')">{{c.blocked?"不可抵扣":"标为已领"}}</button><button class="link minor-action" @click="mark(c,'ignore')">忽略</button></template>
-      <template v-else><small>{{labels[c.mark]}}</small><button class="link" @click="mark(c,'public')">恢复</button></template>
+      <template v-if="c.mark==='held'"><b class="good">✓ 已领</b><button class="link" :disabled="busy" @click="mark(c,'used')">标为已用</button></template>
+      <template v-else-if="c.mark==='public'"><button class="btn btn-sm" :disabled="!!c.blocked||busy" @click="mark(c,'held')">{{c.blocked?"不可抵扣":"标为已领"}}</button><button class="link minor-action" :disabled="busy" @click="mark(c,'ignore')">忽略</button></template>
+      <template v-else><small>{{labels[c.mark]}}</small><button class="link" :disabled="busy" @click="mark(c,'public')">恢复</button></template>
      </div>
     </article>
     <div v-if="!items.length" class="market-empty">
      <svg class="ic"><use href="#i-ticket"/></svg>
      <b>{{!board.fetchedAt?"还没有公开活动记录":q||filter==='watch'?"没有符合条件的券":tab==="held"?"暂无已领券":tab==="matches"?"当前没有匹配的品牌券":"这里暂时没有券"}}</b>
      <button v-if="!board.fetchedAt" class="link" @click="load('force')" :disabled="busy">读取立创公开活动</button>
-     <button v-else class="link" @click="tab='all';q='';filter='all'">浏览全部品牌券 →</button>
+     <button v-else-if="!q&&filter==='all'&&tab!=='all'" class="link" @click="tab='all';q='';filter='all'">浏览全部品牌券 →</button>
     </div>
     <div v-if="results.length>per" class="actions deal-nav"><small>{{page}} / {{Math.ceil(results.length/per)}} 页</small><button class="btn btn-sm" :disabled="page===1" @click="page--; $el.scrollIntoView()">上一页</button><button class="btn btn-sm" :disabled="page*per>=results.length" @click="page++; $el.scrollIntoView()">下一页</button></div>
    </div>

@@ -1,8 +1,18 @@
-# TuangParts 5.2.4
+# TuangParts 5.2.5
 
 Windows 版元件仓库和项目备料工具。基于用户提供的 5.0.0 源码，保留原有 Excel 仓库、Flask 接口、Vue 页面和 WebView2 入口，接入 4.0.2 的离线标签识别及旧包迁移能力。Windows 安装版沿用 5.0 安装标识和原目录。使用前请先关闭程序、备份原数据和设置。
 
 [使用说明与操作示例](使用说明.html) · [好友服务部署与回退](deploy/README.md)
+
+## 5.2.5 备料与桌面操作
+
+- 从工作台、核料、备料助手和只读接口查看项目时，优先使用本次预留套数和待补领批次。显式改套数试算会单独标明。补领允许重新选库位或确认合规替代，保留原行关联。
+- 从缺料行发起直接领用时，可选择将已收到的匹配物料抵扣本批缺口。待审批、借用、未指定项目的领用均不抵扣。撤回项目出库只恢复本地用途，已发生的好友交接仍然有效。
+- 同批同一行再次加入采购会更新该来源数量。不同批次可合并同规格物料，仍能展开核对来源。已列采购不当作实物，需求变动后应重新加入并核对旧清单。工作台读取与收货校验期间本机可继续查料。
+- 图片文字按位置还原行。数量不确定的行需复核。移动常备料时可选择是否带走阈值。外部改动项目 Excel 导致字段冲突时，先处理冲突再出库。
+- 个人空仓库可从游客仓库复制，在线共享站个人账号还可验证旧本机账号后复制。先看来源、目标与行数，再确认。复制范围仅含库存、未分类与 BOM，原仓库保留。
+- Ctrl+K 搜索，Ctrl+逗号打开设置，物料文本框内 Ctrl+Enter 解析。弹窗支持 Tab 与 Esc，关闭后焦点回到原入口。窄屏导航、表格与收货表单已调整，过渡响应系统减少动态效果设置。
+- 版本号仅指桌面客户端。独立好友服务沿用 5.2.4 的数据协议，项目需求和领用用途都留在本机。
 
 ## 5.2.4 联合查料
 
@@ -124,6 +134,7 @@ Set-Location ..
 .venv/Scripts/python.exe tests/two_clients.py
 .venv/Scripts/python.exe app.py --self-test
 .venv/Scripts/python.exe -m PyInstaller --noconfirm tuangparts.spec
+.venv/Scripts/python.exe installer/prepare.py
 .venv/Scripts/python.exe installer/build.py
 ~~~
 
@@ -131,7 +142,7 @@ tests/run_all.py 与 tests/http_smoke.py 使用独立临时仓库。tests/two_cl
 
 目录版在 dist/TuangParts，含主程序、TuangParts-MCP.exe、「启动好友服务.exe」和 cart-extension。要附带帮助、示例和许可，可在运行 installer/build.py 前执行 `.venv/Scripts/python.exe installer/prepare.py`。安装器使用 Inno Setup 6，仅收录程序、运行库、扩展和列出的文档样例。请在干净的目录操作。安装器不注册常驻 Windows 服务。
 
-浏览器回归可通过 tests/inventory_ui.py、tests/portal_ui.py、tests/login_ui.py、tests/cart_focus.py 和 `node tests/cart_extension.cjs` 运行。使用本机独立的 Playwright 安装，可用 PLAYWRIGHT_MODULE 指定模块路径、CHROME_BIN 指定桌面测试浏览器、TP_CHROMIUM 指定支持扩展的 Chromium。扩展测试使用临时配置与合成页面。
+浏览器回归包含 tests 下的 inventory_ui、workspace_ui、navigation_ui、combined_ui、purchase_ui、join_ui、login_ui、portal_ui 和 cart_focus，分别运行对应的 .py 脚本。另运行 `node tests/cart_sources.mjs` 和 `node tests/cart_extension.cjs`。使用本机独立的 Playwright 安装，可用 PLAYWRIGHT_MODULE 指定模块路径、CHROME_BIN 指定桌面测试浏览器、TP_CHROMIUM 指定支持扩展的 Chromium。扩展测试使用临时配置与合成页面。
 
 ## 版本和许可
 

@@ -1,5 +1,6 @@
 """与库存提交共用恢复日志的业务状态。"""
 from pathlib import Path
+import hashlib
 import json
 from warehouse.transaction import STATE, replace
 from warehouse.util import identity, parse_qty
@@ -12,6 +13,10 @@ def read(root):
 
 def save(root, data):
     replace(Path(root) / STATE, json.dumps(data, ensure_ascii=False, indent=2).encode())
+
+
+def staple_slot(sub, key):
+    return hashlib.sha256(json.dumps([sub, list(key)], ensure_ascii=False).encode()).hexdigest()
 
 
 def reserved(data, skip=""):

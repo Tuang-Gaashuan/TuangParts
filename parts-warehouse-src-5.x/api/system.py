@@ -82,10 +82,11 @@ def ollama_models():
 # ── 数据管理 ──
 @bp.get("/api/data/stat")
 def data_stat():
+    from api.warehouse_copy import has_activity
     c = ctx()
     tabs = tables.all_tables(c.data_dir, with_uncat=True)
     return ok(subs=len([s for s in tabs if s != UNCAT]), kinds=sum(len(r) for s, r in tabs.items() if s != UNCAT),
-              uncat=len(tabs.get(UNCAT, [])), bom_lists=len(bom_lists.list_lists(c.data_dir)),
+              uncat=len(tabs.get(UNCAT, [])), bom_lists=len(bom_lists.list_lists(c.data_dir)), has_activity=has_activity(c.data_dir),
               ledger=len(ledger.query(c.data_dir, limit=10 ** 9)), data_dir=c.data_dir, points=restore.points(c.data_dir))
 
 
@@ -118,40 +119,14 @@ def data_import():
 
 @bp.post("/api/data/guest")
 def import_guest():
-    """从登录前的游客区复制业务表。必须明确预览和确认，源文件不动。"""
-    import io
-    import zipfile
-    from warehouse import transaction,workspace
-    if not g.get("social"):
-        return fail("请先打开目标账号仓库")
-    dest=ctx().data_dir
-    root=Path(g.base_root)
-    if Path(dest).resolve()==root.resolve():
-        return fail("已在使用本机原仓库，无需再复制")
-    state=workspace.read(dest)
-    if (tables.all_tables(dest,with_uncat=True) or bom_lists.list_lists(dest)
-            or state.get("holds") or state.get("outbox") or state.get("shares")):
-        return fail("快捷复制仅用于空账号仓库，已有数据请用数据包预览合并")
-    b=body()
-    if not b.get("preview") and not b.get("digest"):
-        return fail("请先核对游客仓库预览")
-    data=io.BytesIO()
-    with transaction.writer(str(root)):
-        files=[Path(tables.path(root,sub)) for sub in tables.all_tables(str(root),with_uncat=True)]
-        files.extend(Path(row["_path"]) for row in bom_lists._all_xlsx(str(root)))
-        if not files:
-            return fail("当前游客仓库没有可复制的库存或 BOM")
-        if sum(f.stat().st_size for f in files)>packfile.MAX_BYTES:
-            return fail("文件总量超过 200 MB，请使用数据包分批导入")
-        with zipfile.ZipFile(data,"w",zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(files):
-                if not f.resolve().is_relative_to(root.resolve()):
-                    return fail("检测到外部文件，请核对游客目录")
-                z.write(f,f.relative_to(root).as_posix())
-        held=bool(workspace.read(root).get("holds"))
-    result=packfile.import_package(dest,data.getvalue(),bool(b.get("preview")),b.get("digest",""))
-    brands.invalidate(dest)
-    return ok(**result,guest_held=held)
+    from api.warehouse_copy import copy_to_empty
+    return copy_to_empty("guest")
+
+
+@bp.post("/api/data/local-account")
+def import_local_account():
+    from api.warehouse_copy import copy_to_empty
+    return copy_to_empty("local-account")
 
 
 @bp.post("/api/data/clear")

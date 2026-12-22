@@ -15,6 +15,7 @@ const sub = ref("")
 const query = ref("")
 const filter = ref(null)
 const tree = ref(null)
+const shelf=ref(null)
 const shelfVisited = ref(!state.sub)
 
 watch(hide, () => uiSet("hide_empty", hide.value ? "1" : "0"))
@@ -130,11 +131,12 @@ function back() {
             <option value="">所有子分类</option>
             <option v-for="s in visible(selected.subs)" :value="s.name" :key="s.name">{{s.name}} · {{s.count}}</option>
           </select>
-          <input ref="filter" type="search" placeholder="筛选名称、规格、库位…" aria-label="筛选当前分类" v-model="query">
+          <input ref="filter" type="search" placeholder="筛选名称、规格、库位…" aria-label="筛选当前分类" v-model="query"
+            @keydown.down.prevent="shelf?.focusFirstRow()" @keydown.enter="!$event.isComposing&&shelf?.focusFirstRow()">
           <AssignCategories v-if="unclassified && data.uncat"/>
           <button v-if="unclassified || (sub && state.stockScope!=='friends' && selected?.subs.some(s=>s.name===sub&&s.mine))" class="btn btn-sm" @click="open(sub || '未分类')">{{state.inbox?.sharedCount?'编辑我的表':'编辑此表'}}</button>
         </div>
-        <Shelf :kind="unclassified ? 'uncat' : 'all'" :scope="state.stockScope" :group="selected?.key || ''" :sub="sub" :query="query.trim()" @clear="resetFilter"/>
+        <Shelf ref="shelf" :kind="unclassified ? 'uncat' : 'all'" :scope="state.stockScope" :group="selected?.key || ''" :sub="sub" :query="query.trim()" @clear="resetFilter" @keydown.esc="filter?.focus()"/>
       </div>
     </div>
   </section>

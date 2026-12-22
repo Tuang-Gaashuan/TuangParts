@@ -52,6 +52,9 @@ def do_parse():
     text = str(b.get("text") or "")
     if not text.strip():
         return fail("内容为空")
+    if b.get("source") == "ocr":
+        from warehouse.ocr import parse_labels
+        return parsed(dict(mode="rules", **parse_labels(text)))
     if b.get("mode") == "ai":
         if not c.ai:
             return fail(llm.NOT_CONFIGURED)
@@ -65,6 +68,10 @@ def commit():
     c = ctx()
     if b.get("source") == "orders" and any(not x.get("receipt_id") for x in b.get("items",[])):
         return fail("订单缺少明细编号，请重新读取")
+    if b.get("source") == "ocr":
+        from warehouse.util import units
+        for it in b.get("items") or []:
+            units(it.get("qty"), "标签实收数量")
     rec = inventory.intake(c.data_dir, b.get("items") or [], b.get("reason") or "", b.get("source") or "text")
     brands.invalidate(c.data_dir)
     return ok(record=rec)
@@ -83,7 +90,7 @@ def fill():
 
 @bp.post("/api/intake/ocr")
 def recognize():
-    from warehouse.ocr import recognize
+    from warehouse.ocr import recognize_layout
     files = request.files.getlist("file")
     if not files:
         return fail("请先选择标签图片")
@@ -100,10 +107,10 @@ def recognize():
             return fail("每批总大小请小于 48 MB")
         try:
             with _ocr_lock:
-                lines = recognize(data)
+                result = recognize_layout(data)
         except Exception as e:
             raise ValueError("图片无法识别，请检查格式或本地 OCR 组件") from e
-        results.append({"file": f.filename, "text": " ".join(lines)})
+        results.append({"file": f.filename, **result})
     return ok(results=results)
 
 import threading

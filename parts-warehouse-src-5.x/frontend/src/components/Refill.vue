@@ -20,8 +20,8 @@ async function save(remove=false){
     <h3>常备料提醒</h3>
     <form class="stack" @submit.prevent="save()">
       <p>{{item.name}} · {{item.package||item.sub}} · {{item.location||"无库位"}}</p>
-      <label>库存低于多少件时提醒<input type="number" min="1" v-model.number="limit" required></label>
-      <p class="hint">按当前物料与库位跟踪。库存用完仍会提醒。改名或更换库位后，请核对原常备项。</p>
+      <label>库存低于多少件时提醒<input data-initial-focus type="number" min="1" v-model.number="limit" required></label>
+      <p class="hint">库存用完仍会提醒。改名或更换库位时可选择下限随料移动，或旧位置继续常备。</p>
       <div class="modal-actions">
         <button class="btn btn-ghost" v-if="item.floor||item.pinned" type="button" :disabled="busy" @click="save(true)">取消常备</button>
         <button class="btn" type="button" @click="emit('close')">返回</button>

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, nextTick } from "vue";
 import { post } from "../api.js";
 import { state, toast, changed, ask } from "../state.js";
 import Labels from "../components/Labels.vue";
@@ -15,26 +15,32 @@ const info = ref("");
 const showOriginal=ref(false),unmatched=ref(false);
 const needsChoice=r=>!r.sub||r.sub==="未分类";
 const busy = ref(false);
+const preview=ref(null);
 const orders = ref([]);
 const useAI=ref(false);
 const orderPick = ref(new Set());
 const FIELDS = [["name", "名称/型号"], ["brand", "品牌"], ["package", "封装"], ["qty", "数量"], ["spec", "规格"], ["location", "库位"], ["note", "备注"]];
 
 function load(res, src) {
-  rows.value = (res.items || []).map((it) => ({ ...it, qty:it.inferred_qty?"":it.qty, on: src === "orders" ? it.stock !== false : true }));
+  rows.value = (res.items || []).map((it) => ({ ...it, qty:it.inferred_qty?"":it.qty, on: src === "orders" ? it.stock !== false : !it.needsQtyReview }));
   source.value = src;
-  showOriginal.value=src==="orders";unmatched.value=false;
+  const review=rows.value.filter(it=>it.needsQtyReview).length;
+  showOriginal.value=src==="orders"||review>0;unmatched.value=false;
   const parts = [`解析出 ${rows.value.length} 条`];
   const auto=rows.value.filter(it=>it.suggestedSub&&it.sub!=="未分类").length;
   if(auto)parts.push("自动归类 "+auto+" 条");
+  if(review)parts.push(review+" 条数量待核对，已取消勾选。请对照原图填写实收数量，再勾选入库");
   if (res.dropped_nc) parts.push(`忽略 ${res.dropped_nc} 条不贴（NC）`);
   if (src === "orders") parts.push(`建议入库 ${rows.value.filter((r) => r.on).length} 条（${res.mode === "ai" ? "AI 判定" : "规则预判"}）`);
   if (res.note) parts.push(res.note);
   info.value = parts.join(" · ");
 }
 async function onParsed(res, kind) {
+  if(busy.value&&kind!=="orders")return;
   if(rows.value.length&&!await ask("新预览会替换当前尚未提交的行，继续？"))return;
   load(res,kind);
+  await nextTick();
+  preview.value?.scrollIntoView({block:"nearest"});
 }
 
 async function readOrders() {
@@ -97,11 +103,19 @@ async function commit() {
     changed();
   } catch { /* 已提示 */ } finally { busy.value = false; }
 }
-const addRow = () => { if(!rows.value.length) source.value="text";rows.value.push({ name: "", brand: "", package: "", qty: "1", spec: "", location: "", note: "", raw: "", sub: "", on: true })};
+const addRow = () => {
+  if(!rows.value.length) source.value="text";
+  rows.value.push({ name: "", brand: "", package: "", qty: "1", spec: "", location: "", note: "", raw: "", sub: "", on: true });
+  nextTick(()=>preview.value?.querySelector("tbody tr:last-child .cell-input")?.focus());
+};
+function fixNext(){
+  unmatched.value=false;
+  nextTick(()=>preview.value?.querySelector("tr.row-dup input[type=number],tr input[aria-invalid=true]")?.focus());
+}
 </script>
 
 <template>
-  <section data-kicker="03 · 入库">
+  <section class="intake-page" data-kicker="03 · 入库">
     <div class="detail-head">
       <h2><svg class="ic" aria-hidden="true"><use href="#i-box-in" /></svg> 入库</h2>
       <div class="mode-seg">
@@ -133,29 +147,31 @@ const addRow = () => { if(!rows.value.length) source.value="text";rows.value.pus
       </div>
     </div>
 
-    <p v-if="info" class="hint">{{ info }}</p>
+    <p v-if="info" class="hint" role="status">{{ info }}</p>
 
     <template v-if="rows.length">
       <div class="item-toolbar">
         <span class="count-badge">将入库 {{ chosen.length }} / {{ rows.length }}</span>
         <button v-if="source!=='orders'" class="btn btn-sm" type="button" @click="addRow">加一行</button>
-        <span v-if="chosen.some(x=>!quantity(x.qty))" class="warn">请补齐标记行的实际数量</span>
+        <button v-if="rows.some(x=>x.on&&(!x.name?.trim()||!quantity(x.qty)))" class="link warn" @click="fixNext">定位未填项 →</button>
         <label class="inline" v-if="rows.some(needsChoice)||unmatched"><input type="checkbox" v-model="unmatched">只看待归类 {{rows.filter(needsChoice).length}}</label>
         <label class="inline"><input type="checkbox" v-model="showOriginal">显示原文</label>
         <span class="item-toolbar-gap"></span>
         <input v-model="reason" placeholder="入库原因（可选）" style="width:200px">
         <button class="btn btn-blue btn-sm" type="button" :disabled="busy || !!matching || !chosen.length" @click="commit">{{matching?"正在匹配…":unmatched?"确认入库全部已选 "+chosen.length+" 条":"确认入库"}}</button>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap" ref="preview" :inert="busy">
         <table class="item-table intake-preview">
           <thead><tr><th class="col-cb"></th><th>子分类</th><th v-for="f in FIELDS" :key="f[0]">{{ f[1] }}</th><th v-if="showOriginal">原文</th><th></th></tr></thead>
           <tbody>
             <tr v-for="(r, i) in rows" v-show="!unmatched||needsChoice(r)" :key="i" :class="{ 'card-empty': !r.on,'row-dup':r.on&&!quantity(r.qty) }">
               <td class="col-cb"><input v-model="r.on" type="checkbox" :disabled="r.duplicate||source==='orders'&&!r.receipt_id" aria-label="选择入库"></td>
-              <td><CategoryPicker v-model="r.sub" with-uncat :item="r" @update:model-value="r.manual=true"/>
+              <td data-field="子分类"><CategoryPicker v-model="r.sub" with-uncat :item="r" @update:model-value="r.manual=true"/>
               <small v-if="r.categoryReason||r.manual" class="cat-why">{{r.manual?"手动选择":r.categoryReason}}</small></td>
-              <td v-for="f in FIELDS" :key="f[0]"><input v-model="r[f[0]]" :title="String(r[f[0]]||f[1])" @change="refreshMatch(r,f[0])" class="cell-input" :aria-label="f[1]" :placeholder="f[0]==='qty'?'待核对':''" :type="f[0]==='qty'?'number':'text'" min="1"></td>
-              <td v-if="showOriginal" class="cell-ro" :title="r.raw">{{ r.reason ? `${r.stock ? "✓" : "✗"} ${r.reason}` : r.raw }}</td>
+              <td v-for="f in FIELDS" :key="f[0]" :data-field="f[1]"><input v-model="r[f[0]]" :title="String(r[f[0]]||f[1])" @change="refreshMatch(r,f[0])" class="cell-input" :aria-label="f[1]" :aria-invalid="r.on&&((f[0]==='qty'&&!quantity(r.qty))||(f[0]==='name'&&!r.name?.trim()))" :placeholder="f[0]==='qty'?'待核对':''" :type="f[0]==='qty'?'number':'text'" min="1">
+                <small v-if="f[0]==='qty'&&r.needsQtyReview&&!quantity(r.qty)" class="warn">{{r.qtyReviewReason}}</small>
+              </td>
+              <td v-if="showOriginal" class="cell-ro" data-field="原文" :title="r.raw">{{ r.reason ? `${r.stock ? "✓" : "✗"} ${r.reason}` : r.raw }}</td>
               <td><button class="btn btn-sm btn-ghost" type="button" title="删除这一行" @click="rows.splice(i, 1)">×</button></td>
             </tr>
           </tbody>

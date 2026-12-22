@@ -5,6 +5,8 @@ import { get } from "../api.js"
 import Modal from "./Modal.vue"
 import { number, appendCart } from "../flows.js"
 import { available, needed, shareStock } from "./stock.js"
+import { listed } from "../cartSources.js"
+import "../styles/inventory-polish.css"
 
 const props = defineProps({
   kind: { type: String, default: "all" },
@@ -20,6 +22,7 @@ const page = ref(null)
 const offset = ref(0)
 const error = ref("")
 const busy = ref(false)
+const buying = ref(false)
 const sort = ref("")
 const desc = ref(false)
 const peek = ref(null)
@@ -96,13 +99,21 @@ function open(it) {
   if (it.qty > 0 || it.sub === "未分类") locate(it)
   else go("lowstock")
 }
-function buy(it) {
-  appendCart([{ ...it, qty: needed(it) }], "工作台补料")
+async function buy(it) {
+  if (buying.value || busy.value) return
+  buying.value = true
+  try {
+    await appendCart([{ ...it, qty: needed(it) }], it.lowKey?"补货提醒":"工作台补料")
+  } finally { buying.value = false }
 }
+function focusFirstRow() {
+  if(!busy.value&&!error.value)root.value?.querySelector(".part-name")?.focus()
+}
+defineExpose({focusFirstRow})
 function moveRow(event) {
-  if (!["ArrowUp", "ArrowDown"].includes(event.key)) return
+  if (!["ArrowUp", "ArrowDown","Home","End"].includes(event.key)) return
   const row = event.target.closest("tr")
-  const next = event.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling
+  const next = {ArrowUp:row.previousElementSibling,ArrowDown:row.nextElementSibling,Home:row.parentElement.firstElementChild,End:row.parentElement.lastElementChild}[event.key]
   if (!next) return
   event.preventDefault()
   next.querySelector(".part-name")?.focus()
@@ -111,11 +122,12 @@ function moveRow(event) {
 <template>
  <div ref="root" class="shelf" :class="{mini:short}" :aria-busy="busy">
   <div class="shelf-status" v-if="!short && !error" role="status">
-   <span v-if="page?.shared">共 <b>{{number(total)}}</b> 条<span v-if="scope!=='friends'"> · 我的 {{number(page.quantity)}} 件</span> · 好友可用 {{number(page.sharedQuantity)}} 件</span>
+   <span v-if="busy&&page">正在更新库存…</span>
+   <span v-else-if="page?.shared">共 <b>{{number(total)}}</b> 条<span v-if="scope!=='friends'"> · 我的 {{number(page.quantity)}} 件</span> · 好友可用 {{number(page.sharedQuantity)}} 件</span>
    <span v-else-if="page">共 <b>{{number(total)}}</b> 条 · {{number(page.quantity)}} 件</span>
    <span v-else>读取中…</span>
    <button v-if="query" class="link" @click="$emit('clear')">清除筛选</button>
-   <small v-else-if="!page?.shared">点图标看详情，点型号编辑原表</small>
+   <small v-else-if="!page?.shared">图标看详情，型号定位原表</small>
   </div>
   <div v-if="error" class="notice bad" role="alert">{{error}} <button class="link" @click="retry++">重试</button></div>
   <div class="scroll-x" v-else-if="rows.length">
@@ -143,6 +155,7 @@ function moveRow(event) {
        <span v-if="it.sub!=='未分类'"> / {{number(shortage?it.threshold:available(it))}}</span>
        <small v-if="it.held">已预留 {{number(it.held)}}</small>
        <small v-else-if="shortage && it.qty < it.threshold" class="stock-gap">缺 {{number(needed(it))}} 件</small>
+       <small v-if="it.lowKey&&listed(state.cart,it)">已列 {{number(listed(state.cart,it))}}</small>
       </td>
       <td @click.stop><div class="item-actions">
        <button v-if="it.friend" class="link" @click="open(it)">{{it.offline?'查看':'领用'}}</button>
@@ -151,7 +164,7 @@ function moveRow(event) {
         <button v-if="shortage&&it.qty<it.threshold" class="link" @click="findFriend(it,needed(it))">找好友</button>
         <button v-else-if="!short&&!it.dup&&available(it)" class="link" @click="shareStock(it)">转入共享箱</button>
         <button v-else class="link" @click="open(it)">定位</button>
-        <button class="iconbtn" :title="it.qty<it.threshold?'补 '+needed(it)+' 件':'加入采购清单'" :aria-label="'加入采购 '+it.name" @click="buy(it)"><svg class="ic"><use href="#i-cart"/></svg></button>
+        <button class="iconbtn" :disabled="buying" :title="it.qty<it.threshold?'补 '+needed(it)+' 件':'加入采购清单'" :aria-label="'加入采购 '+it.name" @click="buy(it)"><svg class="ic"><use href="#i-cart"/></svg></button>
        </template>
       </div></td>
      </tr>
