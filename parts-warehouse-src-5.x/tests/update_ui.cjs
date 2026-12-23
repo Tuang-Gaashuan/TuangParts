@@ -17,6 +17,10 @@ async function run() {
   }
   try {
     await p.addInitScript(()=>{
+      if(new URL(location.href).searchParams.get("mode")==="browser"){
+        window.open=url=>{window.openedReleasePage=url}
+        return
+      }
       window.__TP_DESKTOP__=true
       const mode=new URL(location.href).searchParams.get("mode")||"installed"
       const file=mode==="installed"?"TuangParts-5.99.2-Setup.exe":"TuangParts-5.99.2-Portable.zip"
@@ -56,7 +60,9 @@ async function run() {
     }
     await open()
     const status=p.locator(".preferences [role=status]")
-    await status.filter({hasText:"暂无正式发布"}).waitFor()
+    await status.filter({hasText:"暂无适用的正式版"}).waitFor()
+    await p.getByText("Tuang-Gaashuan/TuangParts",{exact:true}).waitFor()
+    assert.equal(await btn("下载并校验安装包").count(),0)
     await snap("empty")
     await p.setViewportSize({width:390,height:880})
     await snap("empty-390")
@@ -114,6 +120,13 @@ async function run() {
     await btn("下载并校验便携包").click()
     await btn("打开下载目录").click()
     assert.equal(await btn("打开安装向导").count(),0)
+    await p.goto(url+"?mode=browser")
+    await p.locator(".metrics").waitFor()
+    await open()
+    await p.getByText("Tuang-Gaashuan/TuangParts",{exact:true}).waitFor()
+    await btn("GitHub 发布页").click()
+    assert.equal(await p.evaluate(()=>window.openedReleasePage),"https://github.com/Tuang-Gaashuan/TuangParts/releases")
+    console.log("PASS upstream repository shown on desktop and opened in browser")
     assert.deepEqual(errors,[])
     console.log("PASS disabled automatic checks after restart, portable folder, no installation")
   } finally {await b.close()}

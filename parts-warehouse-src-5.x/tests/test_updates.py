@@ -63,8 +63,8 @@ def test_windows_and_frontend_versions_match_release():
 
 
 def test_release_filter_comparison_and_channel():
-    assert version.REPOSITORY == "n0nazur4/TuangParts"
-    assert version.RELEASES_URL.startswith("https://api.github.com/repos/n0nazur4/TuangParts/releases?")
+    assert version.REPOSITORY == "Tuang-Gaashuan/TuangParts"
+    assert version.RELEASES_URL.startswith("https://api.github.com/repos/Tuang-Gaashuan/TuangParts/releases?")
     for rows in [[], [release("v4.0.2"),release("wip"),release("v7.0.0-rc.1"),release(draft=True),
                       release("v9.0.0",prerelease=True)]]:
         assert version.describe(rows)["status"] == "empty"
@@ -86,6 +86,22 @@ def test_release_filter_comparison_and_channel():
         must_fail(lambda:u._trusted(url),"下载地址")
 
 
+def test_only_upstream_assets_can_be_downloaded():
+    package = asset()
+    fork = dict(package, browser_download_url=f"https://github.com/example/TuangParts/releases/download/v{NEXT}/{SETUP}")
+    assert version.describe([release(assets=[package])])["assets"][0]["url"] == package["browser_download_url"]
+    assert version.describe([release(assets=[fork])])["assets"] == []
+
+
+def test_withdrawn_release_cannot_start_a_download():
+    with TempData() as td, patch.object(u, "info", return_value=dict(mode="installed")), \
+         patch.object(version, "check_latest_release", return_value=version.describe([release(draft=True, assets=[asset()])])), \
+         patch.object(u, "_ready", None), patch.object(u, "_open") as download:
+        must_fail(lambda: u.fetch(td, NEXT), "可用版本已变化")
+        download.assert_not_called()
+        assert not u.progress()["active"]
+
+
 def test_detection_distinguishes_registered_install_and_folder():
     with TempData() as td:
         base = Path(td)
@@ -104,7 +120,10 @@ def test_update_settings_and_desktop_only_actions():
         for endpoint in ("download","apply","releases","cancel"):
             assert not client.post("/api/update/"+endpoint,json=PAYLOAD).get_json()["ok"]
         a = Api(td)
-        assert a.must(a.get("/api/update"))["automatic"]
+        info = a.must(a.get("/api/update"))
+        assert info["automatic"]
+        assert info["repository"] == "Tuang-Gaashuan/TuangParts"
+        assert info["release_url"] == "https://github.com/Tuang-Gaashuan/TuangParts/releases"
         a.bad(a.post("/api/settings",dict(auto_update="false")))
         a.must(a.post("/api/settings",dict(auto_update=False)))
         assert not a.must(a.get("/api/update"))["automatic"]
@@ -112,7 +131,7 @@ def test_update_settings_and_desktop_only_actions():
         a.bad(a.post("/api/update/download",PAYLOAD),"源码")
         with patch.object(os,"startfile",create=True) as run:
             a.must(a.post("/api/update/releases"))
-            run.assert_called_once_with("https://github.com/n0nazur4/TuangParts/releases")
+            run.assert_called_once_with("https://github.com/Tuang-Gaashuan/TuangParts/releases")
 
 
 def test_update_fetch_verified_then_explicitly_open_and_detect_tamper():

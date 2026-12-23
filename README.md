@@ -1,10 +1,4 @@
-# TuangParts 元器件仓库
-
-**5.2.9 正式版**　[下载安装包、便携版和源码](https://github.com/n0nazur4/TuangParts/releases/tag/v5.2.9) · [5.x 使用与迁移](parts-warehouse-src-5.x/README.md) · [离线示例](parts-warehouse-src-5.x/示例/)
-
-5.0.0 起由 n0nazur4 开发维护。5.x 支持项目预留与补领、替代料核对、采购表分批核价、立创个人券、淘宝订单导入和 PartsStudio 桌面版。升级前请保存编辑并备份仓库。在「设置 → 关于与更新」可检查本仓库的正式发行版。
-
-## 历史版本与原项目
+# 元器件仓库 (Parts Warehouse)
 
 本地元器件库存管理工具 —— 每个分类一个 Excel 文件，所见即所得，可手动编辑，也可 AI 快速录入。
 
@@ -17,15 +11,15 @@
 
 | 版本 | 源码 | 说明 |
 | --- | --- | --- |
-| **5.2.9（正式版）** | [parts-warehouse-src-5.x/](parts-warehouse-src-5.x/) | 项目备料、好友共享、采购核对与只读 MCP。试用请先看 [5.x 运行和迁移说明](parts-warehouse-src-5.x/README.md) |
-| 4.0.2（原项目） | [parts-warehouse-src-4.0.0/](parts-warehouse-src-4.0.0/) | 关于与 GitHub 版本检测 + BOM 清单独立迁移 + 搜索/品牌库/账本修复 + 工程整理 |
+| 5.2.9（开发版） | [parts-warehouse-src-5.x/](parts-warehouse-src-5.x/) | 项目备料、替代料核对、分批采购与用券、好友共享与只读 MCP。试用请先看 [5.x 运行和迁移说明](parts-warehouse-src-5.x/README.md) |
+| **4.0.2（最新）** | [parts-warehouse-src-4.0.0/](parts-warehouse-src-4.0.0/) | 关于与 GitHub 版本检测 + BOM 清单独立迁移 + 搜索/品牌库/账本修复 + 工程整理 |
 | 4.0.1 | 同 4.0.2 源码目录 | 0 数量元器件修复 |
 | 4.0.0 | 同 4.0.2 源码目录 | Codex 风格工作区 + 全库搜索 + 数据包导入分类修复 |
 | 3.0.0 | [parts-warehouse-src/](parts-warehouse-src/) | 品牌库 + 数据清洗 + 账本体系（历史版本） |
 
 > 4.0.2 为持续改进版：集中“关于/版本检测”，完善 BOM 清单独立数据包迁移、库存账本记录及搜索/品牌库体验。发布版 exe / zip 走 GitHub Releases（带版本号），不入仓库。
 
-## 以下为 4.x 历史文档与 AI 技能
+## 📚 文档与 AI 技能
 
 | 文档 | 说明 |
 | --- | --- |

@@ -23,7 +23,7 @@ const status = computed(()=>{
   if(u.package)return "已校验 "+u.package.version
   if(u.checkFailed)return "本次检查未完成"
   if(!u.latest)return u.error?"检查未完成":"尚未检查"
-  return ({empty:"暂无正式发布",current:"已是最新版本",ahead:"当前版本高于已发布版本",available:"发现新版本 "+u.latest.latest_version})[u.latest.status]
+  return ({empty:"暂无适用的正式版",current:"已是最新版本",ahead:"当前版本高于已发布版本",available:"发现新版本 "+u.latest.latest_version})[u.latest.status]
 })
 const lastChecked = computed(()=>u.checkedAt?new Date(u.checkedAt).toLocaleString("zh-CN",{hour12:false}):"")
 onMounted(()=>{ if(!u.info)loadUpdateInfo() })
@@ -37,7 +37,7 @@ async function toggle(event) {
 }
 function releases() {
   if(DESKTOP)post("/api/update/releases").catch(()=>{})
-  else window.open("https://github.com/n0nazur4/TuangParts/releases","_blank","noopener,noreferrer")
+  else if(u.info?.release_url)window.open(u.info.release_url,"_blank","noopener,noreferrer")
 }
 async function apply(){
   if(!u.package || busy.value)return
@@ -59,9 +59,9 @@ async function apply(){
     <div class="preference-row">
       <div>
         <h4>TuangParts {{version}}</h4>
-        <p class="hint">{{edition || "本机版本"}} · 正式版频道</p>
+        <p class="hint">{{edition || "本机版本"}} · 仅检查原仓库正式版</p>
       </div>
-      <button class="link" @click="releases">GitHub 发布页 <svg class="ic"><use href="#i-external"/></svg></button>
+      <button class="link" :disabled="!DESKTOP && !u.info?.release_url" @click="releases">GitHub 发布页 <svg class="ic"><use href="#i-external"/></svg></button>
     </div>
     <div class="preference-row">
       <div>
@@ -70,6 +70,7 @@ async function apply(){
       </div>
       <button class="btn" :class="{'btn-blue':!u.available}" :disabled="busy||u.checking||u.downloading" @click="checkUpdates()">{{u.checking?'检查中…':'检查更新'}}</button>
     </div>
+    <p class="hint" v-if="!u.checkFailed&&u.latest?.status==='empty'">原仓库暂未提供 5.0.0 及以上的正式版，将保留当前版本。</p>
     <p class="hint" v-if="!u.checkFailed&&u.latest?.status==='ahead'">最近发布的版本为 {{u.latest.latest_version}}，当前版本会保留。</p>
     <p v-if="u.error" class="bad" role="alert">{{u.error}}</p>
   </section>
@@ -103,7 +104,7 @@ async function apply(){
       <span><b>自动检查更新</b><span class="hint">启动后及每 12 小时检查一次，有新版时在设置入口提示。下载和安装由你确认。</span></span>
       <input type="checkbox" role="switch" aria-label="自动检查更新" :checked="!!u.info?.automatic" :disabled="busy||!u.info" @change="toggle">
     </label>
-    <p class="file-hint">更新来源为 n0nazur4/TuangParts 的公开 Releases。检查时不发送库存、账号或项目内容。</p>
+    <p v-if="u.info?.repository" class="file-hint">更新来源为 <b>{{u.info.repository}}</b>。检查时不发送库存、账号或项目内容。</p>
   </section>
   <section v-if="!u.available" class="preference-section">
     <h4>本版变化</h4>

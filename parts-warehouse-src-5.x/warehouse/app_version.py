@@ -1,4 +1,4 @@
-"""TuangParts 自己的公开 GitHub 发行频道。只识别稳定版与正式发布附件。"""
+"""只从 TuangParts 原仓库检查公开的稳定版和对应附件。"""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 VERSION = "5.2.9"
-REPOSITORY = "n0nazur4/TuangParts"
+REPOSITORY = "Tuang-Gaashuan/TuangParts"
 RELEASE_PAGE = f"https://github.com/{REPOSITORY}/releases"
 RELEASES_URL = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
 AGENT = "TuangParts-update-check"
