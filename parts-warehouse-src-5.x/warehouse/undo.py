@@ -86,6 +86,9 @@ def undo(data_dir: str, rec_id: str, idx=None) -> dict:
     flags = rec.get("flags") or {}
     if flags.get("linked") and len(todo) != len(dets):
         raise OpError("关联操作必须整笔撤回")
+    if flags.get("workflowReceipt"):
+        from warehouse.workflow_ports import TuangPartsHost
+        TuangPartsHost(data_dir).adjust_receipt(op, flags["workflowReceipt"], -1)
     _reverse_staples(op, flags)
     if flags.get("friendUsed") or flags.get("batchChange") or flags.get("closedDraft"):
         from warehouse import project_credit
@@ -143,6 +146,9 @@ def restore(data_dir, rec_id):
         raise OpError("该记录不可取消撤回")
     op = Op(data_dir, "取消撤回", rec["reason"], "restore")
     op.flags = {"restored": rec_id, "locked": True}
+    if rec.get("flags", {}).get("workflowReceipt"):
+        from warehouse.workflow_ports import TuangPartsHost
+        TuangPartsHost(data_dir).adjust_receipt(op, rec["flags"]["workflowReceipt"], 1)
     from warehouse import project_credit
     project_credit.redo(op, rec.get("flags") or {})
     _reverse_staples(op, rec.get("flags") or {})

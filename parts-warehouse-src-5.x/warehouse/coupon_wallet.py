@@ -10,7 +10,7 @@ from warehouse import cart_snapshot, deals, wallet_archive
 
 WALLET = "https://member.szlcsc.com/member/couponList.html"
 MAX_BYTES = 256 * 1024
-LIMIT = 500
+LIMIT = 1200
 FORMAT = "tuangparts-coupons-v1"
 INVALID = "券面文件格式不符，请在立创商城「我的优惠券」重新点击扩展"
 NUMBER = r"(\d{1,7}(?:\.\d{1,2})?)"
@@ -113,6 +113,17 @@ def _identity(c):
     return _normalized(c["name"]), c["amount"], c["threshold"]
 
 
+def missing_held(root, rows):
+    """本机已领但本次未见只提示复核。缺席不能证明已经使用、过期或更换账号。"""
+    seen = {r["key"] for r in rows}
+    marks = deals.prefs(root)["marks"]
+    snap = deals.snapshot(root)
+    if snap["stale"]:
+        return []
+    return [{k: c[k] for k in ("name", "brand", "amount", "threshold")}
+            for c in snap["coupons"] if c["key"] not in seen and marks.get(c["key"]) == "held"]
+
+
 def preview(root, data):
     archived = isinstance(data, dict) and data.get("source") == "archive"
     if not archived:
@@ -170,6 +181,8 @@ def apply(root, request):
         changes = {x["key"]: x for x in plan["rows"] if x["current"] != x["status"]}
         prefs = deals.prefs(root)
         captured = datetime.fromtimestamp(plan["snapshot"]["capturedAt"] / 1000, deals.CHINA).isoformat()
+        by_key = {c["key"]: c for c in _snapshot(root)["coupons"]}
+        held_meta = prefs.setdefault("heldMeta", {})
         for key in keys:
             row = changes.get(key)
             if not row:
@@ -179,5 +192,10 @@ def apply(root, request):
             prefs["marks"][key] = row["status"]
             prefs.setdefault("markInfo", {})[key] = dict(
                 source={"paste":"paste", "archive":"archive"}.get(plan["snapshot"]["source"], "website"), at=captured)
+            if row["status"] == "held" and key in by_key:
+                held_meta[key] = deals._held_meta_entry(by_key[key])
+            elif row["status"] == "used":
+                held_meta.pop(key, None)
+        prefs["heldMeta"] = deals._prune_held_meta(prefs)
         deals._write(root, deals.PREFS, prefs)
         return len(keys)

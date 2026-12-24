@@ -11,6 +11,7 @@ from warehouse import tables, bom_lists
 
 JOURNAL = ".tuangparts-recovery.zip"
 STATE = "workspace.json"
+WORKFLOW_ORDERS = ".market/workflow_orders.json"
 WRITE_LOCK = threading.RLock()
 
 
@@ -62,7 +63,7 @@ def recover(root):
             managed = dst in (folder / bom_lists.LEGACY_NAME, folder / "品牌库.xlsx") or (
                 dst.parent==folder/"采购清单" and dst.name.startswith("采购清单-") and dst.suffix in (".txt",".json"))
             if op not in ("file", "absent") or not dst.is_relative_to(folder) or not (
-                dst in inventory or is_bom or managed or dst in (folder / STATE, folder / "ledger.jsonl")
+                dst in inventory or is_bom or managed or dst in (folder / STATE, folder / "ledger.jsonl", folder / WORKFLOW_ORDERS)
             ):
                 raise ValueError("恢复清单有未知路径，请保留恢复包并核对")
             if op == "absent":

@@ -114,3 +114,68 @@ def test_order_ai_minimal_fields():
         assert order["title"] in prompt
         assert not any(order[key] in prompt for key in ("shop", "price", "orderId"))
         assert result["results"][0]["qty"] == "5"
+
+
+def test_order_long_title_keeps_package_and_ai_brand():
+    long_title = "风华贴片电阻0603 10K 1% 高精度厚膜电阻 电子元器件散装现货供应"
+    assert len(long_title) > 28
+    order = dict(title=long_title, qty="50", orderId="9000000000000000002", lineNo=0, status="交易成功")
+    # 规则模式：长标题仍保留原文作名称，且保留封装、简洁规格与品牌
+    rule_res = order_ai.classify([order], None)
+    r0 = rule_res["results"][0]
+    assert rule_res["source"] == "rule"
+    assert r0["stock"] is True
+    assert r0["name"] == long_title[:80]
+    assert r0["package"] == "0603"
+    assert r0["brand"] == "风华(FH)"
+    assert len(r0["spec"]) <= 32
+    intake_rule = order_ai.to_intake([order], rule_res["results"])[0]
+    assert intake_rule["brand"] == "风华(FH)" and intake_rule["package"] == "0603"
+
+    # AI 模式：提取的 brand 透传到 to_intake
+    with patch.object(order_ai.llm, "Client") as client:
+        client.return_value.chat.return_value = (
+            '[{"i":0,"stock":true,"cat_key":"resistor","subcat":"贴片电阻",'
+            '"name":"10K","brand":"厚声","package":"0603","spec":"±1%","reason":"常用电阻"}]'
+        )
+        ai_res = order_ai.classify([order], {"enabled": True})
+        assert ai_res["source"] == "ai"
+        assert ai_res["results"][0]["brand"] == "厚声"
+        intake_ai = order_ai.to_intake([order], ai_res["results"])[0]
+        assert intake_ai["brand"] == "厚声" and intake_ai["name"] == "10K"
+
+    # 淘宝登录提示与长文本滚动补读去重
+    with patch.object(taobao, "_run") as run, patch.object(taobao.time, "sleep"):
+        run.side_effect = [
+            {"ok": True},
+            {"ok": True, "result": {"content": "请扫码登录后查看订单"}},
+            {"ok": True},
+            {"ok": True, "result": {"content": "请扫码登录后查看订单"}},
+            {"ok": True, "result": {"content": "请扫码登录后查看订单"}},
+        ]
+        login_res = taobao.read_orders(max_len=1000, settle=0, attempts=3)
+        assert login_res["ok"] is True and not login_res["items"]
+        assert "尚未登录" in login_res["note"]
+
+    page1 = (
+        "2026-10-16订单号: 9000000000000000010测试店旺旺在线订单详情交易成功"
+        "贴片电阻0603 10K加入购物车￥1.00x2实付款￥2.00"
+    )
+    page2 = (
+        page1
+        + " 2026-10-15订单号: 9000000000000000011测试店旺旺在线订单详情交易成功"
+        "贴片电容0603 100nF加入购物车￥2.00x3实付款￥6.00"
+    )
+    with patch.object(taobao, "_run") as run, patch.object(taobao.time, "sleep"):
+        run.side_effect = [
+            {"ok": True},
+            {"ok": True, "result": {"content": page1}},
+            {"ok": True},  # scroll_page
+            {"ok": True, "result": {"content": page2}},
+        ]
+        scroll_res = taobao.read_orders(max_len=len(page1) + 2, settle=0, attempts=3)
+        assert scroll_res["ok"] is True
+        assert [x["orderId"] for x in scroll_res["items"]] == [
+            "9000000000000000010",
+            "9000000000000000011",
+        ]

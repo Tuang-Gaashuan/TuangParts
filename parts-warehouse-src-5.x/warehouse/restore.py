@@ -21,7 +21,7 @@ def _scope(folder):
 def _allowed(root):
     inventory={Path(tables.path(root,s)).relative_to(root).as_posix():s
                for s in tables.physical_subs()+[tables.UNCAT]}
-    files=set(inventory)|{ledger.NAME,transaction.STATE,bom_lists.LEGACY_NAME,"品牌库.xlsx"}
+    files=set(inventory)|{ledger.NAME,transaction.STATE,transaction.WORKFLOW_ORDERS,bom_lists.LEGACY_NAME,"品牌库.xlsx"}
     return inventory,files
 
 
@@ -69,7 +69,7 @@ def _check_path(root,name,files):
     path=root/name
     rel=Path(name)
     if (rel.is_absolute() or not path.resolve().is_relative_to(root) or path.resolve()!=path
-            or any(p.startswith(".") or p.endswith((" ",".")) for p in rel.parts)
+            or (name!=transaction.WORKFLOW_ORDERS and any(p.startswith(".") or p.endswith((" ",".")) for p in rel.parts))
             or rel.as_posix()!=name):
         raise ValueError("请核对还原点文件路径")
     if name in files:
@@ -83,8 +83,11 @@ def _check_path(root,name,files):
 
 
 def _summary(root,items):
+    from warehouse.workflow_ports import decode_orders, order_state
     inventory,files=_allowed(root)
     state=_state(items)
+    workflow = (decode_orders(items[transaction.WORKFLOW_ORDERS]) if transaction.WORKFLOW_ORDERS in items
+                else order_state(state, legacy=True))
     tabs={}
     boms=set()
     for name,raw in items.items():
@@ -110,6 +113,7 @@ def _summary(root,items):
                 unclassified=len(tabs.get(tables.UNCAT,[])),boms=len(boms),
                 holds=len(state.get("holds",{})),cart=len(state.get("cart",[])),
                 receipts=sum(1 for x in state.get("arrivals",{}).values() if x),
+                workflowOrders=len(workflow["orders"]),
                 ledger=len(items.get(ledger.NAME,b"").splitlines()))
 
 

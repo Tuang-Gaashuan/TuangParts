@@ -16,13 +16,26 @@ async function run(){
  const p=await b.newPage({viewport:{width:1440,height:900},locale:"zh-CN"})
  p.setDefaultTimeout(8000)
  const errors=[],writes=[]
+ const origin=new URL(url).origin
+ await p.context().route(u=>/^https?:$/.test(u.protocol)&&u.origin!==origin,route=>{
+   errors.push("Unexpected non-local browser request")
+   return route.abort()
+ })
  p.on("pageerror",e=>errors.push(e.message))
  p.on("request",req=>{if(req.url().endsWith("/api/market/wallet/apply"))writes.push(req.postDataJSON())})
  const dialog=p.getByRole("dialog")
  const btn=(name,ctx=p)=>ctx.getByRole("button",{name,exact:true})
  const total=amount=>p.locator(".receipt-total b").getByText(amount,{exact:true}).waitFor()
+ // 桌面端也是同一份内嵌单页。首次从临时服务器加载，后续重启复用原文档，
+ // 保持真实 HTTP 业务接口，避免连续导航时反复传输整份构建产物。
+ let html
  const open=async()=>{
-   await p.goto(url)
+   const response=await p.goto(url,{waitUntil:"domcontentloaded"})
+   assert.equal(response.status(),200)
+   if(!html){
+     html=await response.body()
+     await p.route(url,route=>route.fulfill({contentType:"text/html; charset=utf-8",body:html}))
+   }
    await p.locator(".metrics").waitFor()
    await btn("立创领券",p.locator(".rail")).click()
    await p.locator(".receipt-total").waitFor()
@@ -32,10 +45,10 @@ async function run(){
    if(process.env.TP_SCREENSHOTS)await p.screenshot({path:path.join(process.env.TP_SCREENSHOTS,"wallet-"+name+".png")})
  }
  const check=async stage=>{
-   for(const width of [1440,768,390,352]){
+   for(const width of [1440,970,768,390,352]){
      await p.setViewportSize({width,height:900})
      await p.waitForTimeout(170)
-     const over=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(".modal,.modal-actions,.wallet,.wallet-actions,.wallet-login,.wallet-items,.wallet-items label,.coupon-actions")]
+     const over=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(".modal,.modal-actions,.wallet,.wallet-actions,.wallet-login,.wallet-items,.wallet-items label,.coupon-actions,.wallet-entry,.wallet-entry button,.market-page .page-title p")]
        .filter(x=>x.scrollWidth>x.clientWidth+3).map(x=>[x.className,x.scrollWidth-x.clientWidth]))
      if([1440,390].includes(width))await shot(stage+"-"+width)
      assert.deepEqual(over,[],stage+" "+width+" "+JSON.stringify(over))
@@ -129,11 +142,17 @@ async function run(){
      window.walletReads=0
      window.walletCalls=[]
      window.pywebview={api:{request:async(method,path,body,files,session)=>{
+       if(path==="/api/social/local_list")return {ok:true,profiles:[{id:"temp",handle:"test",server:"模拟仓库"}]}
+       if(path==="/api/social/local_open"){
+         window.secondProfile=true
+         return {ok:true,user:{display:"第二个临时仓库",handle:"test",offline:true}}
+       }
        if(path==="/api/market/desktop" && body.action.startsWith("wallet")){
          window.walletCalls.push(body)
          let result={}
          switch(body.action){
            case "wallet-state":
+             if(window.secondProfile)return {ok:true,remembered:false,automatic:false}
              if(window.holdState){
                window.holdState=false
                return new Promise(resolve=>{window.finishState=resolve})
@@ -142,6 +161,13 @@ async function run(){
              break
            case "wallet-forget":
              if(window.forgetFails)result.error="商城窗口仍在使用，请关闭后重试"
+             break
+           case "wallet-automatic":
+             if(window.preferenceFails)return {ok:false,error:"保存设置失败，请重试"}
+             break
+           case "wallet-auto":
+             result=await new Promise(resolve=>{window.finishAuto=resolve})
+             delete window.finishAuto
              break
            case "wallet-connect":
              result=await new Promise(resolve=>{window.finishWallet=resolve})
@@ -175,16 +201,38 @@ async function run(){
    })
    const download=age=>fs.writeFileSync(path.join(process.argv[3],filename),card([{...student,status:"used"}],age))
    const remember=dialog.getByRole("checkbox",{name:"在此仓库记住登录"})
+   const automatic=dialog.getByRole("checkbox",{name:"进入立创领券时自动检查"})
+   const manage=()=>btn("登录与导入").click()
    const connect=btn("连接立创商城",dialog)
    const connections=()=>p.evaluate(()=>window.walletCalls.filter(c=>c.action==="wallet-connect"))
+   const autoCount=()=>p.evaluate(()=>window.walletCalls.filter(c=>c.action==="wallet-auto").length)
+   const autoStatus=p.locator(".market-page .page-title [role=status]")
+   const waitAuto=()=>p.waitForFunction(()=>!!window.finishAuto)
+   const finishAuto=result=>p.evaluate(r=>window.finishAuto(r),result)
+   const hidden=value=>p.evaluate(hide=>{
+     if(hide)Object.defineProperty(document,"hidden",{configurable:true,value:true})
+     else delete document.hidden
+     document.dispatchEvent(new Event("visibilitychange"))
+   },value)
+   const reenter=async()=>{
+     await btn("工作台",p.locator(".rail")).click()
+     await p.locator(".metrics").waitFor()
+     await btn("立创领券",p.locator(".rail")).click()
+     await p.locator(".receipt-total").waitFor()
+     await p.locator(".market-page .coupon-book[aria-busy=false]").waitFor()
+   }
    const finish=result=>p.evaluate(r=>window.finishWallet(r),result)
    const preview=()=>finish({snapshot:JSON.parse(card([{...regular,status:"used"}]))})
-   const start=async()=>{
-     await connect.click()
+   const scan={pages:3,partial:false,skipped:0,reason:""}
+   const scanned=(rows,extra={},age=0)=>({snapshot:JSON.parse(card(rows,age)),scan:{...scan,...extra}})
+   const start=async(button=connect)=>{
+     await button.click()
      await p.waitForFunction(()=>!!window.finishWallet)
    }
    await open()
    await total("¥2.00")
+   await p.waitForFunction(()=>window.walletCalls.some(c=>c.action==="wallet-state"))
+   assert.equal(await autoCount(),0)
    await p.evaluate(()=>{window.holdState=true})
    await sync()
    await p.waitForFunction(()=>!!window.finishState)
@@ -210,18 +258,21 @@ async function run(){
    assert(await connect.isEnabled())
    await btn("关闭",dialog).click()
    console.log("PASS failed state retry, stale dialog response ignored, state loading during invalid file")
-   await sync()
+   await manage()
    await connect.waitFor()
    assert.equal(await remember.isChecked(),false)
+   assert.equal(await automatic.count(),0)
+   assert.equal(await dialog.getByText(/读取本页/).count(),0)
    assert.equal(await btn("读取下载",dialog).count(),0)
    await check("desktop")
+   await btn("关闭",dialog).click()
    download(0)
-   await connect.evaluate(el=>{el.click();el.click()})
+   await btn("同步我的券").evaluate(el=>{el.click();el.click()})
    await p.waitForFunction(()=>!!window.finishWallet)
    assert(await btn("关闭",dialog).isDisabled())
-   assert(await btn("浏览器扩展",dialog).isDisabled())
+   assert.equal(await btn("浏览器扩展",dialog).count(),0)
    assert.equal(await btn("等待商城窗口…",dialog).getAttribute("aria-busy"),"true")
-   await dialog.getByRole("status").filter({hasText:"关闭该窗口可取消"}).waitFor()
+   await dialog.getByRole("status").filter({hasText:/官方页面扫码.*登录后自动翻页读取.*关闭该窗口可取消/}).waitFor()
    await shot("connecting")
    await p.keyboard.press("Escape")
    assert(await dialog.isVisible())
@@ -232,9 +283,10 @@ async function run(){
    await p.waitForTimeout(550)
    assert.equal(await p.evaluate(()=>window.walletReads),0)
    assert.deepEqual(await connections(),[{action:"wallet-connect",remember:false}])
+   assert.equal(await remember.isChecked(),false)
    assert.equal(writes.length,2)
    assert(await connect.evaluate(el=>document.activeElement===el))
-   console.log("PASS native default, single connection, cancel, focus recovery without download or write")
+   console.log("PASS first click goes straight to QR sign-in, temporary by default, single connection, cancel and focus")
 
    await start()
    await finish({error:"暂时无法打开商城窗口，请稍后重试"})
@@ -247,11 +299,17 @@ async function run(){
    assert.equal(await p.evaluate(()=>window.walletReads),0)
    assert.equal(await dialog.getByRole("alert").count(),0)
    await remember.check()
+   assert.equal(await automatic.isChecked(),false)
+   await automatic.check()
+   await remember.uncheck()
+   assert.equal(await automatic.count(),0)
+   await remember.check()
+   assert.equal(await automatic.isChecked(),false)
    await start()
    await finish({cancelled:true})
    await dialog.getByText(/此仓库已启用「记住登录」/).waitFor()
    assert.equal(await dialog.getByText(/已登录/).count(),0)
-   await start()
+   await start(btn("重新同步",dialog))
    await preview()
    await dialog.getByText(/已领.*已用/).waitFor()
    assert.equal(writes.length,2)
@@ -261,9 +319,143 @@ async function run(){
    await total("¥2.00")
    console.log("PASS native failure, browser fallback, remember on cancel, retry and review without write")
 
-   await sync()
+   await reenter()
+   assert.equal(await autoCount(),0)
+   await start(btn("同步我的券"))
+   assert.deepEqual((await connections()).at(-1),{action:"wallet-connect",remember:true,automatic:false})
+   await finish(scanned([regular,student]))
+   await dialog.getByText(/已读取 3 页.*本机记录已一致/).waitFor()
+   assert.equal(await dialog.getByRole("button",{name:/确认同步/}).count(),0)
+   await start(btn("重新读取",dialog))
+   await finish(scanned([{...regular,status:"used"}],{pages:2,partial:true,skipped:1,reason:"下一页未加载，请在商城复核。"}))
+   await dialog.getByText("仅读取了部分页面").waitFor()
+   await dialog.getByText("跳过 1 张未识别的券").waitFor()
+   await dialog.getByText(/下一页未加载/).waitFor()
+   await btn("确认同步 1 张",dialog).waitFor()
+   await check("partial")
+   await start(btn("重新读取",dialog))
+   await finish({empty:true,scan:{...scan,pages:1}})
+   await dialog.getByText(/未找到可同步的个人券/).waitFor()
+   assert.equal(await dialog.getByRole("button",{name:/确认同步/}).count(),0)
+   await btn("关闭",dialog).click()
+   assert.equal(writes.length,2)
+   console.log("PASS remembered one click, multiple pages, partial scan warnings, no changes, empty wallet")
+
+   await manage()
    await btn("清除登录",dialog).waitFor()
+   assert.equal(await automatic.isChecked(),false)
+   await p.evaluate(()=>{window.preferenceFails=true})
+   await automatic.click()
+   await dialog.getByRole("alert").filter({hasText:"保存设置失败"}).waitFor()
+   assert.equal(await automatic.isChecked(),false)
+   await p.evaluate(()=>{window.preferenceFails=false})
+   await automatic.click()
+   await dialog.locator("input:checked:enabled").waitFor()
    await check("remembered")
+   await btn("关闭",dialog).click()
+   await hidden(true)
+   await reenter()
+   await hidden(false)
+   assert.equal(await autoCount(),0)
+   await reenter()
+   await waitAuto()
+   assert.equal(await dialog.count(),0)
+   assert(await btn("同步我的券").isDisabled())
+   assert(await btn("登录与导入").isEnabled())
+   await finishAuto(scanned([{...regular,status:"used"}]))
+   await autoStatus.filter({hasText:"1 张待确认"}).waitFor()
+   assert.equal(await dialog.count(),0)
+   await check("automatic")
+   await btn("核对变化",autoStatus).click()
+   await btn("确认同步 1 张",dialog).waitFor()
+   await btn("关闭",dialog).click()
+   await reenter()
+   await autoStatus.filter({hasText:"1 张待确认"}).waitFor()
+   assert.equal(await autoCount(),1)
+   assert.equal(writes.length,2)
+   await manage()
+   await btn("清除登录",dialog).waitFor()
+   assert(await automatic.isChecked())
+   await automatic.click()
+   await dialog.locator("input[type=checkbox]:not(:checked):enabled").waitFor()
+   await btn("关闭",dialog).click()
+   assert.equal(await autoStatus.count(),0)
+   await manage()
+   await btn("清除登录",dialog).waitFor()
+   assert.equal(await automatic.isChecked(),false)
+   await automatic.click()
+   await dialog.locator("input:checked:enabled").waitFor()
+   await btn("关闭",dialog).click()
+   console.log("PASS automatic opt-in, failed preference rollback, silent preview, throttle and disabling")
+
+   await open()
+   await waitAuto()
+   await finishAuto({loginRequired:true,scan:{...scan,pages:0}})
+   await autoStatus.filter({hasText:"请重新登录立创商城"}).waitFor()
+   assert.equal((await connections()).length,0)
+   assert.equal(await dialog.count(),0)
+   await start(btn("重新登录",autoStatus))
+   await finish({cancelled:true})
+   await dialog.getByText(/已取消读取/).waitFor()
+   await btn("关闭",dialog).click()
+   await open()
+   await waitAuto()
+   await finishAuto(scanned([regular, student]))
+   await autoStatus.filter({hasText:"本机记录已一致"}).waitFor()
+   assert.equal(await dialog.count(),0)
+   await open()
+   await waitAuto()
+   await finishAuto(scanned([regular,{...student,name:"样例未匹配的券"}],{skipped:2}))
+   await autoStatus.filter({hasText:"请复核"}).waitFor()
+   await btn("查看详情",autoStatus).click()
+   await dialog.getByText(/已匹配的券无变化/).waitFor()
+   assert.equal(await dialog.getByText(/本机记录已一致/).count(),0)
+   await dialog.getByText(/1 张未匹配/).click()
+   await dialog.getByText(/样例未匹配的券/).waitFor()
+   await btn("关闭",dialog).click()
+   await open()
+   await waitAuto()
+   await finishAuto({error:"自动检查网络异常"})
+   await autoStatus.filter({hasText:"自动检查未完成"}).waitFor()
+   assert.equal(await dialog.count(),0)
+   await reenter()
+   await autoStatus.filter({hasText:"自动检查未完成"}).waitFor()
+   assert.equal(await autoCount(),1)
+   assert.equal((await connections()).length,0)
+   console.log("PASS skipped or unmatched cards cannot report complete agreement, silent error without retry")
+   await open()
+   await waitAuto()
+   await finishAuto(scanned([{...regular,status:"used"}],{},597500))
+   await btn("核对变化",autoStatus).click()
+   await btn("确认同步 1 张",dialog).waitFor()
+   await dialog.getByText(/预览已超过 10 分钟/).waitFor()
+   assert.equal(await dialog.getByRole("button",{name:/确认同步/}).count(),0)
+   await btn("关闭",dialog).click()
+   assert.equal(await autoStatus.count(),0)
+   assert.equal(writes.length,2)
+   console.log("PASS expired login without automatic foreground login, unchanged status and aged preview expiry")
+   await open()
+   await waitAuto()
+   await finishAuto(scanned([{...regular,status:"used"}]))
+   await btn("核对变化",autoStatus).click()
+   await btn("确认同步 1 张",dialog).waitFor()
+   await hidden(true)
+   await p.evaluate(()=>{
+     const now=Date.now
+     Date.now=()=>now()+660000
+     delete document.hidden
+     document.dispatchEvent(new Event("visibilitychange"))
+     Date.now=now
+   })
+   await dialog.getByText(/预览已超过 10 分钟/).waitFor()
+   await btn("关闭",dialog).click()
+   assert.equal(await autoStatus.count(),0)
+   assert.equal(await autoCount(),1)
+   assert.equal(writes.length,2)
+   console.log("PASS no hidden entry scan, resuming after suspended timers discards expired changes")
+
+   await manage()
+   await btn("清除登录",dialog).waitFor()
    await p.evaluate(()=>{window.forgetFails=true})
    await btn("清除登录",dialog).click()
    await dialog.getByRole("alert").filter({hasText:"商城窗口仍在使用"}).waitFor()
@@ -278,7 +470,7 @@ async function run(){
    await btn("粘贴券面",dialog).click()
    await text.fill("临时输入")
    await btn("关闭",dialog).click()
-   await sync()
+   await manage()
    await btn("粘贴券面",dialog).click()
    assert.equal(await text.inputValue(),"")
    await btn("返回商城连接",dialog).click()
@@ -324,8 +516,7 @@ async function run(){
    assert.equal(writes.length,3)
    assert.deepEqual(errors,[])
    console.log("PASS desktop bridge, ignore old download, focus dedup, refresh on apply, closed dialog stays idle")
-   await sync()
-   await start()
+   await start(btn("同步我的券"))
    assert.equal((await connections()).at(-1).remember,false)
    await preview()
    await dialog.getByText(/官网券面.*1 张有变化/).waitFor()
@@ -341,6 +532,33 @@ async function run(){
    assert.equal(writes[3].keys.length,1)
    assert.deepEqual(errors,[])
    console.log("PASS native explicit single apply, existing summary recalculated")
+
+   await manage()
+   await remember.check()
+   await automatic.check()
+   await start()
+   assert.deepEqual((await connections()).at(-1),{action:"wallet-connect",remember:true,automatic:true})
+   await finish(scanned([{...regular,status:"used"}]))
+   await btn("关闭",dialog).click()
+   await open()
+   await waitAuto()
+   await btn("登录 / 注册").click()
+   await btn("离线仓库",dialog).click()
+   await dialog.getByLabel("本机离线口令").fill("sample-only")
+   await btn("离线打开",dialog).click()
+   await btn("我的账号").waitFor()
+   await p.locator(".metrics").waitFor()
+   await finishAuto(scanned([regular]))
+   await btn("立创领券",p.locator(".rail")).click()
+   await total("¥23.00")
+   await manage()
+   await remember.waitFor()
+   assert.equal(await remember.isChecked(),false)
+   assert.equal(await autoStatus.count(),0)
+   assert.equal(await autoCount(),1)
+   assert.equal(writes.length,4)
+   assert.deepEqual(errors,[])
+   console.log("PASS first connection can opt in, profile switch discards old warehouse results and settings")
  }catch(e){await shot("failure");console.error((await p.locator("body").innerText()).slice(-1200),errors);throw e}
  finally{await b.close()}
 }

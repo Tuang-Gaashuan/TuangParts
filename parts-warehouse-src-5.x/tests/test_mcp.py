@@ -62,7 +62,7 @@ def test_stdio_versions_schema_and_errors():
         r=mcp.dispatch(".",dict(jsonrpc="2.0",method="initialize",id=0,params={"protocolVersion":version}))
         assert r["result"]["protocolVersion"]==version
     listed=mcp.dispatch(".",dict(jsonrpc="2.0",method="tools/list",id=2))["result"]["tools"]
-    assert len(listed)==len(set(t["name"] for t in listed))==12
+    assert len(listed)==len(set(t["name"] for t in listed))==13
     assert all(t["annotations"]["readOnlyHint"] and not t["annotations"]["destructiveHint"] for t in listed)
     for values in ([],[dict(name="X",qty=-1)],[dict(name="X",qty=True)],[dict(name="X",qty=3,tag="unexpected")]):
         assert ask(".","check_requirements",items=values)["isError"]
@@ -98,3 +98,43 @@ def test_only_desktop_can_connect_and_other_configuration_preserved():
             raise AssertionError("Unexpected replacement")
         except ValueError:
             assert b'another-app' in p.read_bytes() and not link.permission(app)
+
+
+def test_workflow_plan_and_procurement_brief_reuse_cache():
+    from warehouse import deals, studio, workflow_quotes, workspace
+    with TemporaryDirectory() as d, fake_env(Path(d)):
+        app = Path(d) / "device"
+        root = str(app / "data")
+        Path(root).mkdir(parents=True)
+        workspace.save(root, {"cart": [{"code": "C701784", "name": "DRV8323SRTAR", "qty": 4}]})
+        link.grant(app, True, locations=False)
+        cached_row = {
+            "code": "C701784", "model": "DRV8323SRTAR", "brand": "TI(德州仪器)", "package": "WQFN-40",
+            "currency": "CNY", "status": "quoted", "pricingBasis": "minimum",
+            "requestedQuantity": 4, "actualQuantity": 4, "minimumQuantity": 1, "quantityMultiple": 1,
+            "stock": 10, "unitPrice": 32.17, "estimatedUnitPrice": 32.17,
+            "amountCents": 12868, "estimatedAmountCents": 12868,
+            "discountConditions": {"plus": False, "student": False, "promotion": False},
+        }
+        workflow_quotes._write("mock-studio", Path(root) / ".market", {"C701784": cached_row}, 9999999999)
+        snap = {"stale": False, "time": "2026-12-23T12:00:00+08:00", "fetchedAt": "2026-12-23T12:00:00+08:00",
+                "error": None, "coupons": []}
+        import time as _t
+        with patch.object(_t, "time", return_value=9999999999 + 10), \
+                patch.object(studio, "home", return_value=Path(d)), \
+                patch.object(studio, "identity", return_value="mock-studio"), \
+                patch.object(studio, "call", return_value={"parts": []}) as rpc, \
+                patch.object(deals, "snapshot", return_value=snap):
+            wp = ask(app, "workflow_plan", includePublic=True, allowTopup=False, plan="balanced")
+            assert not wp["isError"], wp
+            sc = wp["structuredContent"]
+            assert sc["coverage"]["liveCount"] == 1 and sc["coverage"]["cachedCount"] == 1
+            assert sc["selected"]["payCents"] == 12868
+            brief = ask(app, "procurement_brief")
+            assert not brief["isError"], brief
+            wf_brief = brief["structuredContent"]["workflow"]
+            assert wf_brief["coverage"]["liveCount"] == 1
+            assert wf_brief["trialPreview"]["trialOnly"] is True
+            # No live network calls permitted
+            assert all(c.args[1] != "get_live_component_quotes" for c in rpc.call_args_list)
+        assert ask(app, "workflow_plan", plan="invalid")["isError"]

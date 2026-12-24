@@ -56,6 +56,7 @@ PROMPT = """判断下面每一条淘宝订单商品是否应该进入「电子�
 {{"i":序号,"stock":true或false,"cat_key":"上面清单里的 key，不入库填空字符串",
  "subcat":"该分类下的子分类（尽量精确，不确定就留空）",
  "name":"归一化型号或参数，如 10K / MM1Z20 / STM32F103C8T6；生活用品保留原名",
+ "brand":"品牌（如风华/厚声/村田/ST/正点原子，未知留空）",
  "package":"封装（0402/SOD-123/LQFP48），未知留空",
  "spec":"电气参数（±1% 50V 等），未知留空",
  "reason":"不超过 16 字，说明为什么该入库/不该入库"}}"""
@@ -75,6 +76,7 @@ def _norm(item: dict, verdict: dict) -> dict:
         "catName": config.CATEGORIES.get(cat_key, ("", []))[0] if cat_key else "",
         "subcat": subcat,
         "name": str(verdict.get("name") or item.get("title") or "")[:120],
+        "brand": str(verdict.get("brand") or "")[:60],
         "package": str(verdict.get("package") or "")[:40],
         "spec": str(verdict.get("spec") or "")[:120],
         # 数量以订单里的实际购买数为准：规则解析器对料袋标签默认给 10，
@@ -127,20 +129,21 @@ def _rule_verdict(item: dict) -> dict:
         parsed = None
     if parsed and parsed.get("cat_key"):
         # 店铺标题往往很长（"鹿仙子针筒焊油助焊剂无铅免清洗…"），规则会把它切碎；
-        # 长标题一律用原文当名称，只保留分类/数量，避免出现残缺的"型号"。
+        # 长标题用原文当名称，但保留已解析的封装、简洁规格与品牌。
         name = parsed.get("name", "") or ""
         if len(title) > 28 or len(name) < 3:
             name = title[:80]
-            pkg, spec = "", ""
-        else:
-            pkg, spec = parsed.get("package", ""), parsed.get("spec", "")
-            if len(spec) > 24:
-                spec = ""
+        pkg = str(parsed.get("package") or "")[:40]
+        spec = str(parsed.get("spec") or "")
+        if len(spec) > 32:
+            spec = ""
+        brand = str(parsed.get("brand") or "")[:60]
         return {
             "stock": True,
             "cat_key": parsed.get("cat_key", ""),
             "subcat": parsed.get("subcat", ""),
             "name": name,
+            "brand": brand,
             "package": pkg,
             "spec": spec,
             "qty": _order_qty(item),
@@ -259,7 +262,7 @@ def to_intake(items: list, results: list) -> list:
         sub = v.get("subcat") or ""
         note = " ".join(x for x in ("淘宝", str(it.get("shop") or ""), str(it.get("date") or ""),
                                     f"#{it['orderId']}" if it.get("orderId") else "") if x)
-        out.append({"receipt_id": receipt_id, "name": v.get("name", ""), "brand": "", "package": v.get("package", ""),
+        out.append({"receipt_id": receipt_id, "name": v.get("name", ""), "brand": v.get("brand", ""), "package": v.get("package", ""),
                     "qty": qty, "spec": v.get("spec", ""), "location": "",
                     "order": order, "note": note, "raw": order_import.display_title(it),
                     "duplicate": it.get("duplicate", False), "blocked": it.get("blocked", ""),

@@ -95,6 +95,12 @@ def priced_batch():
                                  export=request.path.endswith("/export")))
 
 
+@bp.post("/api/market/batch/export-excluded")
+def export_excluded_batch():
+    from warehouse import priced_batch
+    return ok(**priced_batch.run(ctx().data_dir, lambda: studio.home(ctx()), body(), export_excluded=True))
+
+
 @bp.post("/api/market/sheets")
 @bp.post("/api/market/sheets/export")
 def review_sheets():
@@ -175,18 +181,36 @@ def native():
     if action == "wallet":
         os.startfile(coupon_wallet.WALLET)
         return ok()
-    if action in ("wallet-state", "wallet-connect", "wallet-forget"):
+    if action in ("wallet-state", "wallet-connect", "wallet-forget", "wallet-automatic", "wallet-auto",
+                  "wallet-progress", "wallet-stop"):
         from warehouse import mall_window
-        if action == "wallet-state":
-            return ok(remembered=mall_window.remembered(c.data_dir))
-        if action == "wallet-forget":
+        if action == "wallet-progress":
+            return ok(**mall_window.progress(c.data_dir))
+        if action == "wallet-stop":
+            return ok(stopped=mall_window.stop(c.data_dir))
+        if action == "wallet-automatic":
+            mall_window.set_automatic(c.data_dir, b.get("automatic"))
+        elif action == "wallet-forget":
             mall_window.forget(c.data_dir)
-            return ok(remembered=False)
-        # 登录过程不持有仓库写锁。只把本页结果交给现有核对流程，在 apply 时重新校验。
-        result = mall_window.connect(c.data_dir, b.get("remember", False))
+        if action in ("wallet-state", "wallet-automatic", "wallet-forget"):
+            return ok(remembered=mall_window.remembered(c.data_dir), automatic=mall_window.automatic(c.data_dir))
+        # 登录过程不持有仓库写锁。扫描只生成预览，确认后再校验并写入。
+        result = (mall_window.check(c.data_dir) if action == "wallet-auto" else
+                  mall_window.connect(c.data_dir, b.get("remember", False), b.get("automatic", False)))
         if result is None:
             return ok(cancelled=True)
-        return ok(**coupon_wallet.preview(c.data_dir, result))
+        if result.get("loginRequired"):
+            return ok(loginRequired=True)
+        scan = result.get("scan")
+        if deals.snapshot(c.data_dir)["stale"]:
+            deals.snapshot(c.data_dir, "force")
+        plan = (dict(empty=True) if result.get("empty") else
+                coupon_wallet.preview(c.data_dir, result.get("snapshot", result)))
+        if scan and not scan.get("partial") and not scan.get("skipped") and not plan.get("unmatched"):
+            missing = coupon_wallet.missing_held(c.data_dir, plan.get("rows", []))
+            if missing:
+                scan = dict(scan, missing=missing)
+        return ok(**plan, scan=scan)
     if action == "cart-extension":
         folder = Path(c.app_dir) / "cart-extension"
         if not (folder / "manifest.json").is_file():

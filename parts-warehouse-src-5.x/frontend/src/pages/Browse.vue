@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from "vue"
 import { get } from "../api.js"
+import { useActiveLoad } from "../composables/useActiveLoad.js"
 import { state, uiGet, uiSet, go, inventory } from "../state.js"
 import ItemTable from "../components/ItemTable.vue"
 import Shelf from "../components/Shelf.vue"
@@ -34,19 +35,18 @@ function physicalCategories(cards) {
   })
 }
 
-let seq = 0
-async function load() {
-  const id = ++seq
-  error.value = ""
-  try {
-    const result = await get("/api/categories", {scope:state.stockScope}, { quiet: true })
-    if (id !== seq) return
-    data.value = { ...result, cards: physicalCategories(result.cards) }
-  } catch (e) {
-    if (id === seq) error.value = e.message
-  }
-}
-watch([() => state.dataVersion, () => state.stockScope, () => state.inbox?.sharedVersion], load, { immediate: true })
+const load = useActiveLoad([() => state.dataVersion, () => state.stockScope, () => state.inbox?.sharedVersion],
+  async ([,scope], _, current) => {
+    error.value = ""
+    try {
+      const result = await get("/api/categories", {scope}, { quiet: true })
+      if (!current()) return
+      data.value = { ...result, cards: physicalCategories(result.cards) }
+    } catch (e) {
+      if (current()) error.value = e.message
+      return false
+    }
+  })
 
 function choose(key) {
   group.value = key
@@ -136,7 +136,7 @@ function back() {
           <AssignCategories v-if="unclassified && data.uncat"/>
           <button v-if="unclassified || (sub && state.stockScope!=='friends' && selected?.subs.some(s=>s.name===sub&&s.mine))" class="btn btn-sm" @click="open(sub || '未分类')">{{state.inbox?.sharedCount?'编辑我的表':'编辑此表'}}</button>
         </div>
-        <Shelf ref="shelf" :kind="unclassified ? 'uncat' : 'all'" :scope="state.stockScope" :group="selected?.key || ''" :sub="sub" :query="query.trim()" @clear="resetFilter" @keydown.esc="filter?.focus()"/>
+        <Shelf ref="shelf" :paused="!!state.sub" :kind="unclassified ? 'uncat' : 'all'" :scope="state.stockScope" :group="selected?.key || ''" :sub="sub" :query="query.trim()" @clear="resetFilter" @keydown.esc="filter?.focus()"/>
       </div>
     </div>
   </section>

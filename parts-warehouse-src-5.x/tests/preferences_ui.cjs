@@ -158,7 +158,7 @@ async function run() {
         dataDir:"D:\\Demo\\Portable\\PartsStudio\\data",
         source:"hint",release:{kind:"portable",version:"2.6.0-beta.3", build:74}
       }
-      const desktop = window.fixture = {target:"",starts:0,connects:0,scans:0,available:false}
+      const desktop = window.fixture = {target:"",starts:0,connects:0,scans:0,reads:0,available:false}
       const status = () => ({
         ok:true, ...(desktop.target===portable.home ? portable : installed),
         catalog:{parts:123456,brands:25}, projects:[{id:"a",name:"示例项目",items:4}],
@@ -173,7 +173,10 @@ async function run() {
             if (desktop.scans===1) return {ok:false,error:"未能读取安装信息"}
             return {ok:true,candidates:[installed,portable],automatic:installed}
           }
-          if (url==="/api/studio/status") return desktop.available ? status() : {ok:false,error:"工作台暂时无响应"}
+          if (url==="/api/studio/status") {
+            desktop.reads++
+            return desktop.available ? status() : {ok:false,error:"工作台暂时无响应"}
+          }
           if (url==="/api/studio/connect") {
             desktop.connects++
             if (desktop.connects===1) return {ok:false,error:"连接未成功，仍使用原目录"}
@@ -205,6 +208,20 @@ async function run() {
     await snapshot("studio-dark")
     await button("测试连接").click()
     await p.locator(".preferences [role=alert]").filter({hasText:"工作台暂时无响应"}).waitFor()
+    // 同目录重试恢复后，采购页不应继续显示原错误或重新发起一次请求。
+    await p.evaluate(() => { window.fixture.available = true })
+    const beforeRecovery = await p.evaluate(() => window.fixture.reads)
+    await button("测试连接").click()
+    await p.locator(".preferences [role=status]").filter({hasText:"已连接"}).waitFor()
+    await press("Escape")
+    const link = p.locator(".purchase-page button[title='工作台连接设置']")
+    await p.locator(".preferences").waitFor({state:"hidden"})
+    assert.match(await link.innerText(), /PartsStudio · 已连接 · b121/)
+    assert.equal(await p.locator(".purchase-page").getByText("设置连接",{exact:true}).count(),0)
+    assert.equal(await p.evaluate(() => window.fixture.reads), beforeRecovery+1)
+    await link.click()
+    await p.locator(".preference-section h4").filter({hasText:"安装版"}).waitFor()
+    console.log("PASS same-directory reconnect immediately updates purchase without another status request")
     await button("浏览").click()
     assert.match(await pathInput.inputValue(), /Portable/)
     await press("Escape")
@@ -217,6 +234,7 @@ async function run() {
     await button("连接并保存",p.locator(".modal-mask:not([inert])")).click()
     await p.getByText("连接未成功，仍使用原目录",{exact:true}).waitFor()
     assert.equal(await p.evaluate(() => window.fixture.target),"")
+    assert.match(await link.textContent(), /PartsStudio · 已连接 · b121/)
     for (const width of [768,390,320]) {
       await p.setViewportSize({width,height:824})
       await snapshot("studio-retry-"+width)
@@ -236,12 +254,15 @@ async function run() {
     await press("Escape")
     await p.locator(".purchase-page").getByText(/PartsStudio · 已连接 · b121/).waitFor()
     await p.getByText("查看版本",{exact:true}).waitFor()
+    assert.equal(await p.evaluate(() => window.fixture.reads), beforeRecovery+1)
     assert.deepEqual(errors,[])
     console.log("PASS mock desktop PartsStudio discovery retry, cancel, switch, auto path, narrow and purchase refresh")
 
     await p.setViewportSize({width:1280,height:720})
     await button("＋ 添加一行").click()
     await p.locator('.cart-table tr:last-child [aria-label="采购型号"]:focus').waitFor()
+    assert.match(await p.locator("#studio-submit-hint").innerText(), /1 行需核对立创 C 编码/)
+    assert(await button("提交至 PartsStudio").isDisabled())
     assert(await p.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect()
       const table = document.querySelector(".table-wrap:has(.cart-table)")

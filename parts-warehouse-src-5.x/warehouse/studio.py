@@ -57,6 +57,27 @@ def _variants(cat, value):
     return [format((Decimal(str(value))/Decimal(str(scale))).normalize(),"f")+symbol for symbol, scale in scales[cat]]
 
 
+def _normalize_part(part):
+    """兼容 PartsStudio 2.8.0 bom-v1 无 tiers 字段的扁平起购单价格式。"""
+    if part.get("tiers"):
+        return part
+    if part.get("moqSource") != "bom":
+        return part
+    if part.get("priceState") == "需询价":
+        return dict(part, tiers=[])
+    from decimal import Decimal, InvalidOperation
+    mb = part.get("minBuy")
+    raw_unit = part.get("unit")
+    if type(mb) is int and mb > 0 and raw_unit is not None and type(raw_unit) is not bool:
+        try:
+            d = Decimal(str(raw_unit))
+            if d.is_finite() and d > 0:
+                return dict(part, tiers=[{"ladder": mb, "priceAfterDiscount": str(d)}])
+        except (InvalidOperation, ValueError):
+            pass
+    return dict(part, tiers=[])
+
+
 def _details(base, codes):
     parts = {}
     for i in range(0,len(codes),40):
@@ -66,7 +87,7 @@ def _details(base, codes):
             if (not isinstance(p,dict) or p.get("error") or p.get("code") not in batch
                     or not p.get("model") or "brand" not in p or "package" not in p):
                 continue
-            parts[p["code"]] = p
+            parts[p["code"]] = _normalize_part(p)
     return parts
 
 
@@ -205,7 +226,7 @@ def ident():
     return str(uuid4())
 
 
-def transfer(base, payload, staging=False):
+def transfer(base, payload, staging=False, *, coupon_ids=None, auto_topup=False):
     """新项目只创建待确认方案。已有项目只读回实际保存的清单。"""
     if staging:
         checked = review(base,payload)
@@ -236,6 +257,8 @@ def transfer(base, payload, staging=False):
         return res["result"]
     warning = ""
     risk = None
+    topup_applied = False
+    topup_note = ""
     try:
         project = task("get_project")
         bind = project["binding"]
@@ -245,6 +268,44 @@ def transfer(base, payload, staging=False):
             edits = [dict(kind="add",itemId=None,batchId=batch,code=code,qty=qty,targetBatchId=None,name=None)
                      for code,qty in changes.items()]
             preview = task("preview_edit",binding=bind,basePreviewId=None,changes=edits)["previewId"]
+            if auto_topup:
+                valid_ids = list(dict.fromkeys(
+                    str(cid).strip() for cid in (coupon_ids or [])
+                    if re.fullmatch(r"\d{1,40}", str(cid).strip())
+                ))[:500]
+                if valid_ids:
+                    try:
+                        res = task(
+                            "preview_bom_topup",
+                            binding=bind,
+                            previewId=preview,
+                            batchId=None,
+                            options={"couponIds": valid_ids, "maxExtraCents": None},
+                        )
+                        report_ok = (res.get("report") or {}).get("ok") is not False
+                        preview_obj = res.get("preview")
+                        next_preview = (
+                            (preview_obj.get("previewId") if isinstance(preview_obj, dict) else None)
+                            or res.get("previewId")
+                        )
+                        if report_ok and isinstance(next_preview, str) and next_preview:
+                            preview = next_preview
+                            topup_applied = True
+                            topup_note = "已按本机已领券在 PartsStudio 生成凑券预览，待人工确认后生效"
+                        else:
+                            issues = res.get("previewIssues") or []
+                            detail = ""
+                            if isinstance(issues, list) and issues:
+                                first = issues[0]
+                                detail = (
+                                    str(first.get("message") or first.get("reason") or first)
+                                    if isinstance(first, dict) else str(first)
+                                )[:80]
+                            topup_note = f"凑券预览未生成可用方案，已按原清单生成方案{('：' + detail) if detail else ''}"
+                    except (ValueError, TypeError, KeyError, OSError):
+                        topup_note = "当前 PartsStudio 未完成凑券预览，已按原清单生成方案"
+                else:
+                    topup_note = "本机暂无有效已领券，已按原清单生成方案"
         result = task("get_shopping_list",binding=bind,previewId=preview,batchId=None)
         if result.get("items"):
             try:
@@ -263,7 +324,118 @@ def transfer(base, payload, staging=False):
         except Exception:
             warning += "工作台任务关闭未确认，请在工作台核对"
     return dict(project=p["id"], version=bind["projectVersion"], name=p["name"],staged=staging,preview=preview,items=result["items"],
-                amount=risk["quotedCents"] if risk else None,warning=warning,risk=risk)
+                amount=risk["quotedCents"] if risk else None,warning=warning,risk=risk,
+                topupApplied=topup_applied,topupNote=topup_note)
+
+
+def stage_batches(base, payload):
+    """在 PartsStudio 创建多批次待确认方案（每批独立对应订单/5 张券上限），不直接下单。"""
+    if not isinstance(payload, dict):
+        raise ValueError("请求格式不正确")
+    name = str(payload.get("name") or "TuangParts 多批配单").strip()[:64]
+    req = str(payload.get("request_id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9-]{12,80}", req):
+        raise ValueError("缺少配单请求编号")
+    raw_batches = payload.get("batches")
+    if not isinstance(raw_batches, list) or not 1 <= len(raw_batches) <= 9:
+        raise ValueError("单次支持 1 到 9 个批次")
+
+    norm_batches = []
+    all_codes = []
+    for idx, b in enumerate(raw_batches, 1):
+        if not isinstance(b, dict):
+            raise ValueError("批次格式不正确")
+        bname = str(b.get("name") or f"第 {idx} 批").strip()[:40]
+        raw_items = b.get("items") or []
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValueError(f"「{bname}」为空，请剔除空批次")
+        merged = {}
+        for row in raw_items:
+            if not isinstance(row, dict):
+                raise ValueError("物料行格式不正确")
+            code = str(row.get("code") or "").strip().upper()
+            if not re.fullmatch(r"C\d{3,12}", code):
+                raise ValueError(f"「{bname}」存在无效立创编码：{code or '空'}")
+            qty = units(row.get("qty"))
+            merged[code] = merged.get(code, 0) + qty
+        if len(merged) > 100:
+            raise ValueError(f"「{bname}」超过 100 种编码，请先拆分")
+        norm_batches.append({"name": bname, "items": merged})
+        all_codes.extend(merged.keys())
+
+    unique_codes = list(dict.fromkeys(all_codes))
+    parts = _details(base, unique_codes)
+    missing = [c for c in unique_codes if c not in parts]
+    if missing:
+        raise ValueError(f"本机商品库未覆盖 {len(missing)} 种编码，无法直接提交 PartsStudio：{', '.join(missing[:5])}")
+    for b in norm_batches:
+        for code, qty in b["items"].items():
+            purchase_quantities(parts[code], qty)
+
+    p = call(base, "create_project", name=name, requestId=req)["project"]
+    t = call(base, "open_task", projectId=p["id"], version=p["version"], batchId=None,
+             userMessage="TuangParts 多批次寻优方案，预览后待人工确认。",
+             clientName="TuangParts", requestId=ident())
+
+    def task(tool, **params):
+        res = call(base, tool, taskId=t["taskId"], callId=ident(), input=params)
+        if res.get("status") != "ok":
+            raise ValueError(str(res.get("message") or res.get("status")))
+        return res["result"]
+
+    warning = ""
+    risk = None
+    try:
+        project = task("get_project")
+        bind = project["binding"]
+        batch_0 = project["project"]["batches"][0]["id"]
+        preview = None
+        batch_ids = [batch_0]
+
+        if len(norm_batches) > 1:
+            create_changes = [
+                {"kind": "create_batch", "itemId": None, "batchId": None, "code": None,
+                 "qty": None, "targetBatchId": None, "name": b["name"]}
+                for b in norm_batches[1:]
+            ]
+            preview = task("preview_edit", binding=bind, basePreviewId=None, changes=create_changes)["previewId"]
+            listed = task("get_shopping_list", binding=bind, previewId=preview, batchId=None)
+            listed_ids = [x["id"] for x in (listed.get("batches") or []) if x.get("id")]
+            extra_ids = [bid for bid in listed_ids if bid != batch_0]
+            if len(extra_ids) < len(norm_batches) - 1:
+                raise ValueError("工作台未返回预期的新建批次，请到 PartsStudio 核对")
+            batch_ids.extend(extra_ids[:len(norm_batches) - 1])
+
+        edits = []
+        if norm_batches[0]["name"]:
+            edits.append({"kind": "rename", "itemId": None, "batchId": batch_0, "code": None,
+                          "qty": None, "targetBatchId": None, "name": norm_batches[0]["name"]})
+        for bid, b in zip(batch_ids, norm_batches):
+            for code, qty in b["items"].items():
+                edits.append({"kind": "add", "itemId": None, "batchId": bid, "code": code,
+                              "qty": qty, "targetBatchId": None, "name": None})
+        preview = task("preview_edit", binding=bind, basePreviewId=preview, changes=edits)["previewId"]
+        result = task("get_shopping_list", binding=bind, previewId=preview, batchId=None)
+        if result.get("items"):
+            try:
+                analysis = task("analyze_purchase_risk", binding=bind, previewId=preview,
+                                budgetCents=None, shippingReserveCents=None)
+                risk = project_risk(analysis, bind, preview, result["batches"])
+            except (ValueError, TypeError, KeyError, OSError, AttributeError):
+                warning = "多批次金额或用券情况未核实，请在 PartsStudio 内复核。"
+        stage = task("stage_proposal", binding=bind, previewId=preview, sourceTurnId="current")
+        if stage.get("status") != "staged":
+            raise ValueError("未生成待确认方案，请到 PartsStudio 检查")
+    finally:
+        try:
+            call(base, "close_task", taskId=t["taskId"], summary="TuangParts 结束多批次提交，未应用方案或下单。")
+        except Exception:
+            warning += "工作台任务关闭未确认，请在工作台核对"
+    return dict(
+        project=p["id"], version=bind["projectVersion"], name=p["name"], staged=True,
+        preview=preview, items=result["items"], amount=risk["quotedCents"] if risk else None,
+        warning=warning, risk=risk, batchCount=len(norm_batches),
+    )
 
 
 def project_risk(analysis,binding,preview,batches):
@@ -326,3 +498,4 @@ def project_risk(analysis,binding,preview,batches):
                 withinBindingLimit=b["withinBindingLimit"] and len(nonempty) <= 9,
                 reachesShippingAmount=any(x["payCents"]>=990 for x in nonempty),
                 warning=analysis.get("warning",""))
+

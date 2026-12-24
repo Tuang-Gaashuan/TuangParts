@@ -110,6 +110,19 @@ async function run(){
     assert.equal(await issues.locator("p:visible").count(),0)
     assert.equal(await issues.locator("p").count(),2)
     await shot("market")
+    let workflows=0
+    await p.route("**/api/market/workflow",async r=>{
+      workflows++
+      assert.equal(r.request().postDataJSON().fetchLive,false)
+      await r.fulfill({json:{ok:false,error:"已从领券页打开配单"}})
+    },{times:1})
+    await button("智能配单（联网核价）").click()
+    await dialog.getByText("已从领券页打开配单").waitFor()
+    await click("关闭")
+    await button("用券试算").click()
+    await issues.getByText(/37 项待核，未计入金额/).waitFor()
+    assert.equal(workflows,1)
+    console.log("PASS market opens the current cart once, no implicit network pricing")
     await issues.locator("summary").click()
     await issues.getByText(/未在已挂载商品库匹配/).waitFor()
     await issues.locator("summary").click()
@@ -160,7 +173,8 @@ async function run(){
     console.log("PASS failed request retry and zero-priced rows without simulated or export actions")
 
     await nav("采购与收货")
-    await button("项目收货").click()
+    await button("收货入库").click()
+    await button("PartsStudio 项目收货").click()
     await p.getByLabel("选择工作台项目").selectOption("multi")
     await button("读取已保存清单").click()
     const risk=p.locator(".studio-risk")

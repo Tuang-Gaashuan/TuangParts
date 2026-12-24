@@ -2,6 +2,7 @@
 from datetime import timedelta
 import io
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -9,13 +10,73 @@ from unittest.mock import patch
 from _helper import TempData
 from test_api import Api
 from test_market import coupon
-from warehouse import deals
+from warehouse import deals, mall_window
 from server import create_app
 
 WALLET = "https://member.szlcsc.com/member/couponList.html"
 CENTER = "https://www.szlcsc.com/huodong.html"
 PREVIEW = "/api/market/wallet"
 APPLY = "/api/market/wallet/apply"
+NATIVE = "/api/market/desktop"
+
+
+def test_wallet_autocheck_needs_consent_and_stays_local_to_warehouse():
+    with TempData() as d, patch.dict(os.environ, LOCALAPPDATA=str(d)):
+        a = Api(d)
+        call = lambda action, **kw: a.post(NATIVE, dict(action="wallet-"+action, **kw))
+        assert a.must(call("state")) == dict(ok=True, remembered=False, automatic=False)
+        feed(d, [voucher(1)])
+        scan = dict(pages=2, partial=True, skipped=1, reason="下一页未加载")
+
+        def window(folder, remember, clear, *, background=False):
+            assert remember and folder == mall_window._folder(d)
+            if clear:
+                (folder/"remember").unlink()
+                return
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder/"remember").touch()
+            return dict(snapshot=capture(card()), scan=scan)
+
+        with patch.object(mall_window, "_run", side_effect=window) as run:
+            a.bad(call("automatic", automatic=True))
+            a.bad(call("connect", remember=False, automatic=True))
+            a.bad(call("connect", remember=True, automatic="false"))
+            a.bad(call("auto"))
+            assert not run.called
+            p = a.must(call("connect", remember=True, automatic=True))
+            assert p["scan"] == scan and p["rows"][0]["selected"]
+            assert a.must(call("state")) == dict(ok=True, remembered=True, automatic=True)
+            assert not mall_window.automatic(Path(d)/"other")
+            assert a.must(call("auto"))["scan"] == scan and run.call_args.kwargs["background"]
+            assert not deals.prefs(d)["marks"]
+            assert not a.must(call("automatic", automatic=False))["automatic"]
+            a.bad(call("auto"))
+            a.must(call("automatic", automatic=True))
+            with patch.object(mall_window, "_run", side_effect=ValueError("清除失败")):
+                a.bad(call("forget"), "清除失败")
+            assert a.must(call("state"))["remembered"]
+            a.must(call("forget"))
+            assert a.must(call("state")) == dict(ok=True, remembered=False, automatic=False)
+            assert not (mall_window._folder(d)/"automatic").exists()
+            client = create_app(d, Path(d)).test_client()
+            for action in ("wallet-auto", "wallet-connect", "wallet-automatic", "wallet-forget"):
+                assert not client.post(NATIVE, json=dict(action=action)).get_json()["ok"]
+
+
+def test_wallet_window_empty_cancel_login_and_uncertain_read_leave_marks_alone():
+    with TempData() as d, patch.dict(os.environ, LOCALAPPDATA=str(d)):
+        a = Api(d)
+        c = voucher(1)
+        feed(d, [c])
+        deals.save_pref(d, dict(key=c["key"], mark="ignore"))
+        before = deals.prefs(d)
+        scan = dict(pages=1, partial=False, skipped=0, reason="")
+        for value, flag in ((None, "cancelled"), (dict(empty=True, scan=scan), "empty"),
+                            (dict(loginRequired=True), "loginRequired"), (capture(card()), "rows")):
+            with patch.object(mall_window, "_run", return_value=value):
+                result = a.must(a.post(NATIVE, dict(action="wallet-connect")))
+                assert result[flag] and (flag != "rows" or not result["rows"][0]["selected"])
+            assert deals.prefs(d) == before
 
 
 def voucher(i, **extra):
@@ -156,3 +217,36 @@ def test_wallet_keeps_adjacent_statuses_and_restricted_titles_separate():
             feed(d, [coupon(1, "甲牌", 10, 11, couponName=title)])
             p = a.must(a.post(PREVIEW, dict(text="￥10 满11元可用 "+title+" 去使用")))
             assert p["rows"][0]["condition"] == condition and not p["rows"][0]["selected"]
+
+
+def test_held_coupon_survives_public_removal():
+    with TempData() as d, patch.object(deals, "fetch", side_effect=AssertionError("不应联网")):
+        a = Api(d)
+        first, other = voucher(1), coupon(2, "乙牌")
+        feed(d, [first, other])
+        p = preview(a, capture(card()))
+        a.must(a.post(APPLY, selection(p)))
+        assert first["key"] in deals.prefs(d)["heldMeta"]
+        # 模拟公开领券中心抢光下架，public.json 中已不含 first
+        feed(d, [other])
+        snap = deals.snapshot(d)
+        assert any(c["key"] == first["key"] for c in snap["coupons"])
+        assert first["key"] not in {c["key"] for c in deals._read(d, deals.SNAP)["coupons"]}
+        ctx = deals.context(snap, deals.prefs(d), [])
+        held = next(c for c in ctx if c["key"] == first["key"])
+        assert held["mark"] == "held" and held["eligible"]
+        # 核销为已使用后清理 heldMeta
+        p_used = preview(a, capture(card("used")))
+        assert p_used["rows"][0]["key"] == first["key"] and p_used["rows"][0]["selected"]
+        a.must(a.post(APPLY, selection(p_used)))
+        after = deals.prefs(d)
+        assert after["marks"][first["key"]] == "used"
+        assert first["key"] not in after["heldMeta"]
+        assert first["key"] not in {c["key"] for c in deals.snapshot(d)["coupons"]}
+        # 已过期超过 7 天的 heldMeta 在写入时被清理
+        stale_meta = dict(after["heldMeta"], expired={"key": "expired", "end": (deals.now()-timedelta(days=8)).isoformat()})
+        after["heldMeta"] = stale_meta
+        deals._write(d, deals.PREFS, after)
+        p_other = preview(a, capture({"name": other["name"], "amount": other["amount"], "threshold": other["threshold"], "status": "held"}))
+        a.must(a.post(APPLY, selection(p_other)))
+        assert "expired" not in deals.prefs(d)["heldMeta"]

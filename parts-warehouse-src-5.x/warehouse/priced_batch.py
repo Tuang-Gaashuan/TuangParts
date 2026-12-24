@@ -32,48 +32,76 @@ def _check_groups(base, cart):
     if len(codes) > checkout.LIMIT:
         raise ValueError("单批最多核对 100 种编码，请按实际订单分批")
     problems = {}
+    error_codes = {}
     parts = studio._details(base, codes) if codes else {}
     for row in cart:
         code = _code(row)
         if not checkout.CODE.fullmatch(code):
             problems[code] = "缺少已确认的立创编码" if not code else "立创编码格式不正确"
+            error_codes.pop(code, None)
             continue
         try:
             units(row.get("qty"))
         except ValueError as exc:
             problems[code] = str(exc)
+            error_codes.pop(code, None)
             continue
         part = parts.get(code)
         if not part:
             problems[code] = "未在已挂载商品库匹配"
+            error_codes[code] = "uncatalogued"
             continue
         model = row.get("confirmedModel")
         if model:
             if withdraw_match._norm_name(model) != withdraw_match._norm_name(part.get("model")):
                 problems[code] = "已选型号与当前编码不符，请重新匹配"
+                error_codes.pop(code, None)
         elif row.get("name"):
             fit = studio.check_part(row, part)
             if "型号不同" in fit["note"]:
                 problems[code] = "型号不同，请先确认选用此料号"
+                error_codes.pop(code, None)
     pending = [r for r in cart if _code(r) not in problems]
     if pending:
         parts = estimate.bom_prices(base, pending, parts)
         check = estimate.estimate(pending, parts, [], stale=True)
         for issue in check["issues"]:
             problems[issue["code"]] = issue["error"]
+            error_codes.pop(issue["code"], None)
     selected, excluded = [], []
     for index, row in enumerate(cart, 1):
         code = _code(row)
         if code in problems:
-            excluded.append(dict(line=index, name=row.get("name") or "", code=code,
-                                 qty=row.get("qty"), error=problems[code]))
+            entry = dict(line=index, name=row.get("name") or "", code=code,
+                         qty=row.get("qty"), error=problems[code])
+            if code in error_codes:
+                entry["errorCode"] = error_codes[code]
+            excluded.append(entry)
         else:
             selected.append(row)
     return selected, excluded, parts
 
 
+def _excluded_exportable(excluded):
+    """提取未在已挂载商品库匹配、但编码与正整数数量均合法的库外直购项，同码合并。"""
+    merged = {}
+    for row in excluded:
+        if row.get("errorCode") != "uncatalogued":
+            continue
+        code = _code(row)
+        if not checkout.CODE.fullmatch(code):
+            continue
+        try:
+            qty = units(row.get("qty"))
+        except ValueError:
+            continue
+        merged[code] = merged.get(code, 0) + qty
+    return [(code, qty) for code, qty in merged.items() if 1 <= qty <= 10000000]
+
+
 def _price(root, base, version, cart):
     items, excluded, parts = _check_groups(base, cart)
+    excluded_exportable = _excluded_exportable(excluded)
     quote = simulation = None
     if items:
         snap = deals.snapshot(root)
@@ -88,6 +116,8 @@ def _price(root, base, version, cart):
                      and not c["condition"] and c["mark"] == "public" else c for c in coupons]
             simulation = estimate.estimate(items, parts, trial)
     return dict(version=version, rowCount=len(cart), selectedRows=len(items), excluded=excluded,
+                exportableExcludedCount=len(excluded_exportable[:checkout.LIMIT]),
+                coveredCodes=[x["code"] for x in quote["lines"]] if quote else [],
                 quote=quote, simulation=simulation)
 
 
@@ -141,10 +171,13 @@ def save_workbook(root, label, content, count):
     return dict(path=str(path), count=count, sha256=digest)
 
 
-def run(root, current_base, request, *, export=False):
+def run(root, current_base, request, *, export=False, export_excluded=False):
     """耗时的本地报价放在锁外。导出重新取价并核对原仓库、明细、版本和来源。"""
+    if export and export_excluded:
+        raise ValueError("每次只能导出一种清单")
     root = Path(root).resolve()
-    if not isinstance(request, dict) or set(request) - ({"version", "digest"} if export else {"version"}):
+    want_digest = export or export_excluded
+    if not isinstance(request, dict) or set(request) - ({"version", "digest"} if want_digest else {"version"}):
         raise ValueError("只接受当前清单版本和预览标识")
     version = request.get("version")
     with transaction.local(root):
@@ -154,15 +187,23 @@ def run(root, current_base, request, *, export=False):
     plan = _price(root, base, version, cart)
     bound = json.dumps([str(root), source, cart, plan], sort_keys=True, ensure_ascii=False, allow_nan=False)
     plan["digest"] = hashlib.sha256(bound.encode()).hexdigest()
-    if export:
+    if want_digest:
         if request.get("digest") != plan["digest"]:
             raise ValueError("清单、仓库、报价或券已变化，请重新核价")
-        if not plan["quote"]:
-            raise ValueError("没有可导出的已核项")
-        content = _workbook(plan["quote"]["lines"])
+        if export:
+            if not plan["quote"]:
+                raise ValueError("没有可导出的已核项")
+            content = _workbook(plan["quote"]["lines"])
+            label, count = "已核基础量", len(plan["quote"]["lines"])
+        else:
+            excluded_exportable = _excluded_exportable(plan["excluded"])
+            if not excluded_exportable:
+                raise ValueError("没有可导出的库外直购项")
+            content = quantity_workbook(excluded_exportable, "库外直购清单")
+            label, count = "库外直购清单", len(excluded_exportable)
     with transaction.local(root):
         if _cart(root, version) != cart or studio.identity(current_base()) != source:
             raise ValueError("清单或报价来源已变化，请重新核价")
-        if not export:
+        if not want_digest:
             return dict(plan=plan)
-        return save_workbook(root, "已核基础量", content, len(plan["quote"]["lines"]))
+        return save_workbook(root, label, content, count)

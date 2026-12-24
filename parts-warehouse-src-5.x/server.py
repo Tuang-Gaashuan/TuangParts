@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import Flask, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from api import Ctx, browse, intake, items, ledger, outbound, purchase, studio, social, system, market  # noqa: F401  Ctx 供 app.py 用
+from api import Ctx, browse, intake, items, ledger, outbound, purchase, studio, social, system, market, workflow  # noqa: F401  Ctx 供 app.py 用
 from warehouse.inventory import OpError
 from warehouse import transaction, settings
 import os
@@ -21,12 +21,31 @@ import os
 _WRITE_LOCK = transaction.WRITE_LOCK
 _STUDIO_TRANSACTIONS = {"/api/studio/read", "/api/studio/receive"}
 _SOCIAL_READS = {"/api/social/overview", "/api/social/match", "/api/social/cached", "/api/social/match_local", "/api/social/resume"}
+_UNLOCKED_EXACT = {
+    "/api/health",
+    "/api/open",
+    "/api/update",
+    "/api/market/parse",
+    "/api/market/wallet",
+    "/api/workflow/capabilities",
+    "/api/workflow/clis",
+}
 UNLOCKED_POSTS = ("/api/intake/parse",  "/api/taobao/", "/api/social/paired_sync", "/api/market/cart",
-                  "/api/ai/", "/api/settings/ai/", "/api/open",
+                  "/api/ai/", "/api/settings/ai/",
                   "/api/intake/ocr", "/api/intake/camera", "/api/studio/search", "/api/studio/status",
                   "/api/studio/discover", "/api/studio/connect", "/api/update/",
                   "/api/studio/stage", "/api/studio/review", "/api/studio/match", "/api/market/read", "/api/market/estimate",
-                  "/api/market/batch", "/api/market/sheets", "/api/market/desktop", "/api/health")
+                  "/api/market/batch", "/api/market/workflow", "/api/workflow/cli-", "/api/market/sheets", "/api/market/desktop")
+
+
+def _needs_repo_lock(path: str) -> bool:
+    return (
+        path.startswith("/api/")
+        and path not in _SOCIAL_READS
+        and path not in _STUDIO_TRANSACTIONS
+        and path not in _UNLOCKED_EXACT
+        and not path.startswith(UNLOCKED_POSTS)
+    )
 
 
 def create_app(app_dir: Path, web_dir: Path) -> Flask:
@@ -49,7 +68,7 @@ def create_app(app_dir: Path, web_dir: Path) -> Flask:
             gate.acquire()
             g.social_lock = gate
             social.check_active(g.social)
-        if request.path.startswith("/api/") and request.path not in _SOCIAL_READS and request.path not in _STUDIO_TRANSACTIONS and not request.path.startswith(UNLOCKED_POSTS):
+        if _needs_repo_lock(request.path):
             # 涉及本机仓库的读取和提交使用同一进程锁并先检查未完成的恢复事务。前端刷新不会读到半次提交。
             _WRITE_LOCK.acquire()
             g.locked = True
@@ -99,6 +118,6 @@ def create_app(app_dir: Path, web_dir: Path) -> Flask:
                 return send_from_directory(target.parent, target.name)
         return ("", 404)
 
-    for bp in (browse.bp, items.bp, intake.bp, outbound.bp, ledger.bp, purchase.bp, studio.bp, social.bp, system.bp, market.bp):
+    for bp in (browse.bp, items.bp, intake.bp, outbound.bp, ledger.bp, purchase.bp, studio.bp, social.bp, system.bp, market.bp, workflow.bp):
         app.register_blueprint(bp)
     return app

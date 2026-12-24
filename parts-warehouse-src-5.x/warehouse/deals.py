@@ -170,9 +170,37 @@ def _write(root, name, d):
     replace(_file(root, name), json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode())
 
 
+_HELD_META_FIELDS = ("id", "key", "brand", "brandId", "name", "start", "end",
+                      "threshold", "amount", "blocked", "condition", "categories")
+
+
+def _held_meta_entry(coupon):
+    return {field: coupon[field] for field in _HELD_META_FIELDS}
+
+
+def _prune_held_meta(settings, current=None):
+    held = settings.get("heldMeta")
+    if not isinstance(held, dict):
+        return {}
+    cutoff = (current or now()) - timedelta(days=7)
+    cleaned = {}
+    for k, entry in held.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            if stamp(entry.get("end")) < cutoff:
+                continue
+        except (ValueError, TypeError):
+            continue
+        cleaned[k] = entry
+    return cleaned
+
+
 def prefs(root):
-    settings = {"mode":"off", "desktop":True, "muteUntil":"", "marks":{}, "watched":[], "seen":{}}
+    settings = {"mode":"off", "desktop":True, "muteUntil":"", "marks":{}, "watched":[], "seen":{}, "heldMeta":{}}
     settings.update(_read(root, PREFS))
+    if not isinstance(settings.get("heldMeta"), dict):
+        settings["heldMeta"] = {}
     return settings
 
 
@@ -214,6 +242,12 @@ def save_pref(root, b):
                     settings["marks"].pop(key, None)
                 else:
                     settings["marks"][key] = b["mark"]
+                held_meta = settings.setdefault("heldMeta", {})
+                if b["mark"] == "held":
+                    held_meta[key] = _held_meta_entry(coupon)
+                else:
+                    held_meta.pop(key, None)
+                settings["heldMeta"] = _prune_held_meta(settings)
                 settings.get("markInfo", {}).pop(key, None)
         _write(root, PREFS, settings)
         return settings
@@ -238,6 +272,27 @@ def snapshot(root, request="cache", at=None):
             except (ValueError, OSError, http.client.HTTPException, TypeError, AttributeError):
                 error = "未连上领券中心，保留上次记录。"
     valid = [r for r in previous.get("coupons", []) if stamp(r["start"]) <= current <= stamp(r["end"])]
+    settings = prefs(root)
+    marks = settings.get("marks", {})
+    held_meta = settings.get("heldMeta")
+    if isinstance(held_meta, dict) and held_meta:
+        seen_keys = {r.get("key") for r in valid}
+        seen_ids = {coupon_id(r.get("id")) for r in valid if coupon_id(r.get("id"))}
+        for key, entry in held_meta.items():
+            if (marks.get(key) != "held" or not isinstance(entry, dict)
+                    or key in seen_keys or entry.get("key") != key):
+                continue
+            cid = coupon_id(entry.get("id"))
+            if cid and cid in seen_ids:
+                continue
+            try:
+                if stamp(entry["start"]) <= current <= stamp(entry["end"]):
+                    valid.append(entry)
+                    seen_keys.add(key)
+                    if cid:
+                        seen_ids.add(cid)
+            except (KeyError, ValueError, TypeError):
+                continue
     return dict(coupons=valid, fetchedAt=previous.get("time",""), stale=age < -60 or age >= MAX_AGE,
                 error=error, time=current.isoformat(timespec="seconds"))
 

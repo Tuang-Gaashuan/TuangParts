@@ -154,3 +154,69 @@ def test_export_refuses_non_base_quantity():
         except ValueError:
             continue
         raise AssertionError("不应导出额外增购、缺价或重复料号")
+
+
+def test_export_excluded_uncatalogued_codes():
+    EXPORT_EXCLUDED = BATCH + "/export-excluded"
+    rows = [
+        dict(code="C11001", qty=5),
+        dict(code="c88001", qty=3),
+        dict(code="C88001", qty=7),
+        dict(code="C88002", qty=4),
+        dict(name="无编码待核", qty=2),
+        dict(code="C88003", qty=0),
+    ]
+    with example(rows, {"C11001": part()}) as (root, api):
+        result = plan(api)
+        assert result["coveredCodes"] == ["C11001"]
+        assert result["exportableExcludedCount"] == 2
+        file = api.must(api.post(EXPORT_EXCLUDED, export_args(result)))
+        target = Path(file["path"])
+        assert target.is_relative_to(root) and file["count"] == 2
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == file["sha256"]
+        book = load_workbook(target, read_only=True)
+        try:
+            assert len(book.sheetnames) == 1
+            assert list(book.active.values) == [("C88001", 10), ("C88002", 4)]
+            assert book.active["B1"].data_type == "n"
+        finally:
+            book.close()
+        # digest 变化时拒绝导出
+        workspace.save(root, dict(cart=[*rows, dict(code="C88009", qty=1)], cart_version=4))
+        api.bad(api.post(EXPORT_EXCLUDED, export_args(result)), "重新核价")
+
+
+def test_multiline_brand_combo_topup():
+    # 三行同品牌小额贴片电阻，100 起购/倍数、单价 ¥0.02（每包 ¥2.00），初始合计 ¥6.00；
+    # 满 ¥16 减 ¥15 券，差额 ¥10.00，单行最多扩 max(n, min(5*step, 100))=100 (+¥2.00) 凑不满，
+    # 三行联合扩量各加到合适包数即可凑满并净省 > 0，且无 observed 时 replan 仍为 None。
+    def res_part(num):
+        return part(
+            num,
+            minBuy=100,
+            quantityMultiple=100,
+            stock=2000,
+            tiers=[dict(ladder=1, priceAfterDiscount=0.02)],
+        )
+
+    parts = {f"C1100{i}": res_part(i) for i in (1, 2, 3)}
+    rows = [dict(code=code, qty=100) for code in parts]
+    # 3 行初始 600 分，缺口 600 分（满 1200 减 1500）；每行单次最多扩 +100 (+200 分)，三行联合正好 +600 分！
+    c = coupon(1, amount=15, minimum=12)
+    with example(rows, parts, [c]) as (root, api):
+        deals.save_pref(root, dict(key=c["key"], mark="held"))
+        result = plan(api)
+        q = result["quote"]
+        assert q["complete"] is True
+        assert q["replan"] is None
+        assert not q["topups"]
+        assert len(q["brandCombos"]) == 1
+        combo = q["brandCombos"][0]
+        assert combo["key"] == c["key"]
+        assert len(combo["changes"]) == 3
+        assert combo["extraQty"] == 300
+        assert combo["addCents"] == 600
+        assert combo["reduceCents"] > 0
+        assert combo["payCents"] == 0
+        assert combo["shippingAtRisk"] is False
+        assert all(ch["actual"] == ch["before"] + ch["extraQty"] for ch in combo["changes"])

@@ -1,18 +1,21 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from "vue"
 import { openPath, post } from "../api.js"
-import { flushCart, loadCart, number } from "../flows.js"
+import { applyTopupToCart, flushCart, loadCart, number } from "../flows.js"
 import { money, purchaseTotals, topupRisk } from "../market.js"
-import { state } from "../state.js"
+import { go, state } from "../state.js"
 import Modal from "./Modal.vue"
 
 defineProps({ disabled:Boolean, compact:Boolean, highlight:Boolean })
-const emit = defineEmits(["cartReloaded"])
-const open = ref(false), pending = ref(""), error = ref(""), exported = ref(0)
+const emit = defineEmits(["cartReloaded", "stageCovered"])
+const open = ref(false), pending = ref(""), error = ref(""), exported = ref(0), exportedExcluded = ref(0)
 const plan = shallowRef(null), assumed = ref(false), showAll = ref(false), heading = ref(null)
 const quote = computed(() => assumed.value ? plan.value?.simulation : plan.value?.quote)
 const scenario = computed(() => quote.value?.scenarios.find(s => s.dropPercent === quote.value.dropPercent))
 const topups = computed(() => showAll.value ? quote.value?.topups : quote.value?.topups.slice(0,3))
+const brandCombos = computed(() => quote.value?.brandCombos || [])
+const isHighExtra = row => (row.extra || 0) >= 50 || ((row.requested || 0) > 0 && (row.extra || 0) >= row.requested * 3)
+const sortedLines = computed(() => [...(quote.value?.lines || [])].sort((a, b) => (b.extra || 0) - (a.extra || 0)))
 const products = computed(() => new Map(quote.value?.lines.map(row => [row.code,row])))
 const totals = computed(() => purchaseTotals(quote.value?.lines))
 const warnings = computed(() => quote.value?.lines.filter(x => x.review.length).length)
@@ -34,6 +37,7 @@ function close() {
   pending.value = error.value = snapshot = ""
   plan.value = null
   exported.value = 0
+  exportedExcluded.value = 0
 }
 watch(() => state.profileVersion, close)
 onDeactivated(close)
@@ -45,6 +49,7 @@ async function price() {
   pending.value = "price"
   error.value = ""
   exported.value = 0
+  exportedExcluded.value = 0
   plan.value = null
   assumed.value = showAll.value = false
   try {
@@ -94,12 +99,63 @@ async function exportBatch() {
     if (id === serial) pending.value = ""
   }
 }
+async function adoptTopup(x) {
+  if (pending.value || outdated.value) return
+  const ok = await applyTopupToCart(
+    [{ code: x.code, actual: x.actual, extraQty: x.extraQty, model: products.value.get(x.code)?.model }],
+    { note: `预计净省 ${money(x.reduceCents)}，采纳后将重新核价。` }
+  )
+  if (ok) {
+    emit("cartReloaded")
+    await price()
+  }
+}
+async function adoptCombo(combo) {
+  if (pending.value || outdated.value || !combo?.changes?.length) return
+  const ok = await applyTopupToCart(
+    combo.changes,
+    { note: `${combo.coupon} · 预计净省 ${money(combo.reduceCents)}` }
+  )
+  if (ok) {
+    emit("cartReloaded")
+    await price()
+  }
+}
+async function exportExcluded() {
+  if (pending.value || outdated.value || !plan.value?.exportableExcludedCount) return
+  const id = ++serial
+  pending.value = "export-excluded"
+  exportedExcluded.value = 0
+  try {
+    const {version,digest} = plan.value
+    const result = await post("/api/market/batch/export-excluded", {version,digest}, {quiet:true})
+    if (id !== serial || outdated.value) return
+    exportedExcluded.value = result.count
+    await openPath(result.path)
+  } catch (e) {
+    if (id !== serial) return
+    error.value = e.message
+  } finally {
+    if (id === serial) pending.value = ""
+  }
+}
+function submitCovered() {
+  if (pending.value || outdated.value || !plan.value?.quote?.lines?.length) return
+  const codes = plan.value.coveredCodes?.length
+    ? [...plan.value.coveredCodes]
+    : plan.value.quote.lines.map(x => x.code)
+  close()
+  if (state.page === "purchase") emit("stageCovered", codes)
+  else {
+    go("purchase", {stageCovered:codes})
+  }
+}
 </script>
 
 <template>
   <button class="btn" :class="{'btn-sm':compact,'btn-blue':highlight}" :disabled="disabled||!state.cartReady||state.cartConflict"
     :aria-busy="!open&&!!pending" @click="price">{{!open&&pending?'保存中…':'分开核价'}}</button>
-  <Modal v-if="open" wide @close="pending!=='export'&&close()">
+  <Modal v-if="open" wide @close="pending!=='export'&&pending!=='export-excluded'&&close()">
     <header class="batch-head">
       <h3 tabindex="-1" ref="heading" data-initial-focus>分开核价</h3>
       <span v-if="plan&&!outdated">已核 {{number(plan.selectedRows)}} / {{number(plan.rowCount)}} 行
@@ -142,7 +198,7 @@ async function exportBatch() {
             <small v-for="c in scenario?.lost" :key="c.key">{{c.name}} · {{c.reason}}{{c.gapCents?'，差 '+money(c.gapCents):''}}</small>
           </section>
           <p v-if="scenario?.shippingAtRisk" class="warn">再降 {{scenario.dropPercent}}% 将不满足免邮金额条件。</p>
-          <section class="batch-section" v-if="topups.length">
+          <section class="batch-section" v-if="topups.length||brandCombos.length">
             <h4>凑单建议 <small>每项单独比较，节省金额不能相加</small></h4>
             <div v-for="x in topups" :key="x.key+x.code" class="batch-row">
               <div>
@@ -157,14 +213,35 @@ async function exportBatch() {
                 <small class="warn" v-if="x.lost?.length">少用 {{x.lost.length}} 张原券，已计入比较。</small>
                 <small class="warn" v-if="x.shippingAtRisk">加量后低于免邮金额条件，请比较运费。</small>
               </div>
-              <b class="good">净省 {{money(x.reduceCents)}}</b>
+              <div class="batch-row-side">
+                <b class="good">净省 {{money(x.reduceCents)}}</b>
+                <button v-if="!assumed" class="btn btn-sm" :disabled="!!pending||outdated" @click="adoptTopup(x)">采纳到清单</button>
+              </div>
+            </div>
+            <div v-for="combo in brandCombos" :key="'combo-'+combo.key" class="batch-row batch-combo">
+              <div>
+                <b>{{combo.brand}} 联合凑单 · {{combo.changes.length}} 行共加 {{number(combo.extraQty)}} 件</b>
+                <small>{{combo.coupon}} · 增支 {{money(combo.addCents)}} · 券后 {{money(combo.payCents)}} · {{combo.marginCents?'超门槛 '+money(combo.marginCents):'刚好达标'}}</small>
+                <small class="warn" v-if="combo.shippingAtRisk">加量后低于免邮金额条件，请比较运费。</small>
+                <details class="combo-details">
+                  <summary>查看 {{combo.changes.length}} 行补量明细</summary>
+                  <div class="combo-line" v-for="ch in combo.changes" :key="ch.code">
+                    <span>{{ch.code}}</span>
+                    <span>{{number(ch.before)}} → <b>{{number(ch.actual)}}</b> (+{{number(ch.extraQty)}})</span>
+                  </div>
+                </details>
+              </div>
+              <div class="batch-row-side">
+                <b class="good">净省 {{money(combo.reduceCents)}}</b>
+                <button v-if="!assumed" class="btn btn-sm btn-blue" :disabled="!!pending||outdated" @click="adoptCombo(combo)">采纳组合补量</button>
+              </div>
             </div>
             <button v-if="quote.topups.length>3" class="link" :aria-expanded="showAll" @click="showAll=!showAll">{{showAll?'收起建议':'查看全部 '+quote.topups.length+' 项'}}</button>
           </section>
           <details class="batch-section">
             <summary>已核商品 · {{number(quote.lines.length)}} 种料号，实购 {{number(totals.actual)}} 件<span v-if="warnings" class="warn"> · {{warnings}} 项需复核</span></summary>
-            <div class="batch-row" v-for="row in quote.lines" :key="row.code">
-              <div><b>{{row.code}}</b> · {{row.model}}
+            <div class="batch-row" v-for="row in sortedLines" :key="row.code">
+              <div><b>{{row.code}}</b> · {{row.model}} <span v-if="isHighExtra(row)" class="tag amber high-extra">高起购溢购</span>
                 <small>{{[row.brand,row.package,row.bomEstimate?'BOM 折后估价':'历史报价',row.quotedAt?.slice(0,10)].filter(Boolean).join(' · ')}}</small>
                 <small>需求 {{number(row.requested)}} · 起购 {{number(row.minimum)}} · 倍数 {{number(row.multiple)}}</small>
                 <small class="warn" v-if="row.review.length">{{row.review.join('、')}}</small>
@@ -185,8 +262,10 @@ async function exportBatch() {
       </template>
     </div>
     <div class="modal-actions batch-foot">
-      <small v-if="plan?.quote&&!outdated">仅导出已核项的基础实购量。两列 Excel 可供立创复核，未含凑单量，未下单。<span v-if="exported" role="status">已导出 {{exported}} 种料号。</span></small>
-      <button class="btn" :disabled="pending==='export'" @click="close">关闭</button>
+      <small v-if="plan?.quote&&!outdated">仅导出已核项的基础实购量。两列 Excel 可供立创复核，未含凑单量，未下单。<span v-if="exported" role="status">已导出 {{exported}} 种料号。</span><span v-if="exportedExcluded" role="status">已导出库外直购 {{exportedExcluded}} 种料号。</span></small>
+      <button class="btn" :disabled="pending==='export'||pending==='export-excluded'" @click="close">关闭</button>
+      <button class="btn" v-if="plan?.exportableExcludedCount>0&&!outdated" :disabled="!!pending" @click="exportExcluded">{{pending==='export-excluded'?'正在导出…':'导出库外直购 ('+plan.exportableExcludedCount+')'}}</button>
+      <button class="btn" v-if="plan?.quote?.lines?.length&&!outdated" :disabled="!!pending" @click="submitCovered">仅提交已核项至 PartsStudio</button>
       <button class="btn btn-blue" v-if="error||outdated||plan&&!quote" :disabled="!!pending||state.cartConflict" @click="price">重新核价</button>
       <button class="btn btn-blue" v-else-if="plan?.quote" :disabled="!!pending" @click="exportBatch">{{pending==='export'?'正在导出…':'导出已核项'}}</button>
     </div>
@@ -220,6 +299,11 @@ async function exportBatch() {
 .batch-row+.batch-row {border-top:var(--separator)}
 .batch-row>div:first-child {flex:1 1 175px; min-width:0}
 .batch-row>:last-child {margin-left:auto; text-align:right}
+.batch-row-side {display:flex; flex-direction:column; align-items:flex-end; gap:6px}
+.combo-details {margin-top:6px; font-size:var(--fs-xs); color:var(--text-2)}
+.combo-details summary {cursor:pointer; color:var(--ink); font-weight:500}
+.combo-line {display:flex; justify-content:space-between; gap:12px; padding:3px 0; border-top:var(--separator)}
+.high-extra {margin-left:6px; font-size:var(--fs-xs); vertical-align:middle}
 .batch-reasons {color:var(--text-2); font-size:var(--fs-xs)}
 .batch-foot {border-top:var(--bd); padding-top:14px; flex-shrink:0}
 .batch-foot small {flex:1 1 280px}

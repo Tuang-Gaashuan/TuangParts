@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { get, post } from "../api.js";
 import { state, ask, toast, changed } from "../state.js";
 import LedgerList from "../components/LedgerList.vue";
+import { useActiveLoad } from "../composables/useActiveLoad.js";
 
 const defaults=()=>({start:"",end:"",action:"",undoable:false});
 const f=reactive(defaults()), q=ref(""), records=ref([]), limit=ref(500);
@@ -17,9 +18,10 @@ const shown=computed(()=>{
     return words.every(w=>text.includes(w));
   });
 });
-let seq=0;
-async function load(){
-  const id=++seq;
+watch(f,()=>{limit.value=500});
+const load = useActiveLoad([
+  () => state.dataVersion, () => f.start, () => f.end, () => f.action, () => f.undoable, limit,
+], async (_, previous, current) => {
   failure.value="";
   if(f.start&&f.end&&f.start>f.end){
     failure.value="开始日期晚于结束日期，请调整日期。";
@@ -29,14 +31,12 @@ async function load(){
   loading.value=true;
   try {
     const result=await get("/api/ledger",{...f,undoable:f.undoable?1:0,limit:limit.value+1},{quiet:true});
-    if(id!==seq)return;
+    if(!current())return;
     more.value=result.records.length>limit.value;
     records.value=result.records.slice(0,limit.value);
-  }catch(e){if(id===seq)failure.value=e.message}
-  finally{if(id===seq)loading.value=false}
-}
-watch(f,()=>{limit.value=500;load()});
-watch(()=>state.dataVersion,load,{immediate:true});
+  }catch(e){if(current())failure.value=e.message;return false}
+  finally{if(current())loading.value=false}
+});
 function reset(){Object.assign(f,defaults());q.value=""}
 async function clear(){
   if(clearing.value||!await ask("将清空全部账本，包括当前筛选范围外的记录。系统先备份到 data/backups。清空后无法再撤回之前的操作。",{okText:"清空全部账本",danger:true}))return;
@@ -47,9 +47,9 @@ async function clear(){
 </script>
 
 <template>
-  <section class="ledger-page" data-kicker="09 · 出入账本">
+  <section class="ledger-page" data-kicker="09 · 出入账本" :aria-busy="loading">
     <div class="detail-head"><h2><svg class="ic" aria-hidden="true"><use href="#i-receipt"/></svg> 出入账本</h2>
-      <span class="count-badge" v-if="!loading&&!failure">{{shown.length}} 条{{more?' · 已载入最近 '+records.length+' 条':''}}</span>
+      <span class="count-badge" v-if="!failure">{{loading?"读取中…":shown.length+" 条"+(more?' · 已载入最近 '+records.length+' 条':'')}}</span>
       <span class="spacer"></span>
       <button class="link" v-if="records.length&&!filtered&&!failure" type="button" :disabled="clearing||loading" @click="clear">清空账本</button>
     </div>
@@ -66,14 +66,14 @@ async function clear(){
       <button class="btn btn-sm" :disabled="loading" type="submit"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg> 查询</button>
     </form>
     <div v-if="failure" class="notice bad" role="alert">{{failure}} <button class="link" @click="load">重试</button></div>
-    <p v-else-if="loading" role="status" class="hint">正在读取账本…</p>
+    <p v-else-if="loading&&!records.length" role="status" class="hint">正在读取账本…</p>
     <template v-else>
       <p v-if="more" class="hint">关键词只筛选已载入的 {{records.length}} 条记录，可缩小日期范围或继续加载。</p>
-      <LedgerList v-if="shown.length" :records="shown"/>
+      <LedgerList v-if="shown.length" :records="shown" :inert="loading"/>
       <div class="blank panel" v-else><b>{{filtered?'已载入的记录中没有匹配项':'暂无出入库记录'}}</b>
         <button class="link" v-if="filtered" @click="reset">清除筛选</button>
       </div>
-      <button class="btn btn-sm" v-if="more" @click="limit+=500;load()">加载更早的记录</button>
+      <button class="btn btn-sm" v-if="more" :disabled="loading" @click="limit+=500">加载更早的记录</button>
     </template>
   </section>
 </template>

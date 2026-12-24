@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onMounted, ref, watch} from "vue"
-import {DESKTOP, get, post} from "../api.js"
+import {DESKTOP, get} from "../api.js"
+import {checkStudio, switchStudio} from "../services/studio.js"
 import {state, ask, toast} from "../state.js"
 import {native} from "../market.js"
 import {number} from "../flows.js"
@@ -44,12 +45,9 @@ async function connect() {
   result.value = null
   try {
     const change = dirty.value
-    const data = change
-      ? await post("/api/studio/connect", {path:path.value.trim()}, {quiet:true})
-      : await get("/api/studio/status", null, {quiet:true})
+    const data = change ? await switchStudio(path.value.trim()) : await checkStudio()
     if (change) {
-      state.settings = {...state.settings, studio_dir:path.value.trim()?data.home:""}
-      path.value = state.settings.studio_dir
+      path.value = saved.value
       emit("saved")
       await detect()
       toast("已切换 PartsStudio，原项目库保留在原目录")

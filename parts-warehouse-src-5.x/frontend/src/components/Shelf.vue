@@ -1,11 +1,11 @@
 <script setup>
-import { ref, watch, computed, nextTick } from "vue"
+import { ref, watch, computed, nextTick, onDeactivated } from "vue"
 import { state, go, locate, findFriend, inventory, openShared } from "../state.js"
 import { get } from "../api.js"
+import { useActiveLoad } from "../composables/useActiveLoad.js"
 import Modal from "./Modal.vue"
 import { number, appendCart } from "../flows.js"
 import { available, needed, shareStock, issueText, openRestock } from "./stock.js"
-import "../styles/inventory-polish.css"
 
 const props = defineProps({
   kind: { type: String, default: "all" },
@@ -15,6 +15,7 @@ const props = defineProps({
   query: { type: String, default: "" },
   size: { type: Number, default: 20 },
   short: Boolean,
+  paused: Boolean,
 })
 defineEmits(["clear"])
 const page = ref(null)
@@ -57,19 +58,17 @@ watch([view, () => props.query], () => {
   page.value = null
   focusFirst = false
 })
-watch([view, () => props.query, offset, sort, desc, () => state.dataVersion, retry, revision, () => shortage.value && state.cartVersion], ([,q], old, cleanup) => {
-  let cancelled = false
-  const delay = q && q !== old[1] ? 85 : 0
-  if (old.length && old[7] !== revision.value && page.value?.shared) page.value=null
-  busy.value = true
-  error.value = ""
-  const timer = setTimeout(async () => {
+useActiveLoad([view, () => props.query, offset, sort, desc, () => state.dataVersion, retry, revision,
+  () => shortage.value && state.cartVersion], async ([,q], old, current) => {
+    if (old[7] !== revision.value && page.value?.shared) page.value=null
+    busy.value = true
+    error.value = ""
     try {
       const result = await get("/api/shelf", {
         kind: props.kind, group: props.group, sub: props.sub, size: props.size, scope: props.scope,
         q, offset: offset.value, sort: sort.value, desc: +desc.value,
       }, { quiet: true })
-      if (cancelled) return
+      if (!current()) return
       if (!result.items.length && offset.value) {
         offset.value = Math.max(0, Math.ceil(result.total / props.size) - 1) * props.size
         return
@@ -78,21 +77,27 @@ watch([view, () => props.query, offset, sort, desc, () => state.dataVersion, ret
       if (focusFirst) {
         focusFirst = false
         nextTick(() => {
+          if (!current()) return
           const element = root.value?.querySelector(".part-name")
           element?.focus({preventScroll:true})
           root.value?.scrollIntoView({block:"start"})
         })
       }
     } catch (e) {
-      if (!cancelled) error.value = e.message
+      if (current()) error.value = e.message
+      return false
     } finally {
-      if (!cancelled) busy.value = false
+      if (current()) busy.value = false
     }
-  }, delay)
-  cleanup(() => { clearTimeout(timer); cancelled = true })
-}, { immediate: true })
+  }, {
+    enabled: () => !props.paused,
+    delay: ([,q], old) => q && q !== old[1] ? 85 : 0,
+  })
 
-watch([() => state.dataVersion, () => state.page], () => { peek.value = null })
+onDeactivated(() => { peek.value = null })
+watch(() => peek.value && state.dataVersion, (_, previous) => {
+  if (previous != null) peek.value = null
+})
 function open(it) {
   peek.value = null
   if (it.friend) return openShared(it)

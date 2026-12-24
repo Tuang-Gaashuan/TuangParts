@@ -1,6 +1,8 @@
 <script setup>
 import {ref,watch,computed} from "vue";
-import {get,post} from "../api.js";
+import {readRestock} from "../services/restock.js"
+import {post} from "../api.js";
+import {useActiveLoad} from "../composables/useActiveLoad.js";
 import {appendCart,quantity,number,loadCart,flushCart} from "../flows.js";
 import {state,locate,inventory,go,changed,toast} from "../state.js";
 import Refill from "../components/Refill.vue";
@@ -38,34 +40,35 @@ const total=computed(()=>ready.value.reduce((sum,it)=>sum+it.unlistedQty,0));
 const checkCount=computed(()=>shown.value.filter(({item})=>item.review&&item.unlistedQty).length);
 const {results:coverage,choose:useFriend}=useCoverage(computed(()=>shown.value.flatMap(({item,index})=>
   !item.paused&&item.unlistedQty?[{index,item,qty:item.unlistedQty}]:[])));
-let seq=0, version;
-async function load(){
- const id=++seq;
+let version;
+const load=useActiveLoad([
+  () => state.dataVersion, () => state.cartVersion, regular, () => mode.value==="paused",
+  () => regular.value ? threshold.value : 10, () => regular.value ? chipThreshold.value : 2,
+  () => regular.value ? scope.value : "default",
+], async ([,,isRegular,paused,limit,chipLimit,source],_,current) => {
  failure.value="";
  if(invalid.value){loading.value=false;return}
  loading.value=true;
  try{
-   const result=await get("/api/lowstock",{threshold:regular.value?threshold.value:10,
-     chipThreshold:regular.value?chipThreshold.value:2,scope:regular.value?scope.value:"default",
-     pinned:+(mode.value==="pinned"),paused:+(mode.value==="paused"),detail:1},{quiet:true});
-   if(id===seq){items.value=result.items;errors.value=result.errors;version=result.cartVersion}
- }catch(e){if(id===seq)failure.value=e.message}
- finally{if(id===seq)loading.value=false}
-}
-watch(()=>[state.page,state.dataVersion,state.cartVersion,regular.value,mode.value==="paused",threshold.value,chipThreshold.value,scope.value],
-  (_,old,cleanup)=>{
-    if(state.page!=="lowstock"){seq++;return}
-    if(!old||old[0]!==state.page||old[5]===threshold.value&&old[6]===chipThreshold.value)return load();
-    seq++;loading.value=true;
-    const timer=setTimeout(load,220);cleanup(()=>clearTimeout(timer));
-  },{immediate:true});
+   const result=await readRestock({threshold:limit,chipThreshold:chipLimit,scope:source,
+     pinned:+(!isRegular&&!paused),paused:+paused,detail:1});
+   if(current()){items.value=result.items;errors.value=result.errors;version=result.cartVersion}
+ }catch(e){if(current())failure.value=e.message;return false}
+ finally{if(current())loading.value=false}
+}, {delay:(values,previous)=>{
+  if(previous.length && (values[4]!==previous[4] || values[5]!==previous[5])){
+    loading.value=true;
+    return 220;
+  }
+  return 0;
+}});
 async function buy(rows){
  if(busy.value||loading.value||failure.value||invalid.value||!rows.length)return;
  busy.value=true;
  const profile=state.profileVersion;
  try{
    if(!await loadCart()||!await flushCart()||profile!==state.profileVersion)return;
-   if(version!==state.cartVersion){await load();return toast("采购清单已变化，请核对更新后的数量")}
+   if(version!==state.cartVersion){load();return toast("采购清单已变化，请核对更新后的数量")}
    // 已关联的原库位数量继续保留，当前来源只更新到剩余目标量。
    const caution=rows.some(it=>it.review)?"请确认仍需备货，并核对已有采购和项目缺口。本次作为独立补货加入。\n":"";
    await appendCart(rows.map(it=>({...it,qty:it.targetQty})),"补货提醒",caution);

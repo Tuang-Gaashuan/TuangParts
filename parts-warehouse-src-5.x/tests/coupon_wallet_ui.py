@@ -48,12 +48,14 @@ def main():
         def desktop_window():
             payload = request.get_json()
             body, result = payload["body"], payload["result"]
-            if body.get("action") not in ("wallet-state", "wallet-connect", "wallet-forget"):
+            if body.get("action") not in ("wallet-state", "wallet-connect", "wallet-forget",
+                                          "wallet-auto", "wallet-automatic"):
                 return {"ok": False, "error": "未知的测试操作"}
 
             # 保留真实桌面路由和按仓库保存的选项。仅替换 WebView2 窗口，不访问商城。
-            def simulated_window(folder, remember, clear):
+            def simulated_window(folder, remember, clear, *, background=False):
                 assert folder.resolve().is_relative_to(Path(root).resolve())
+                assert background == (body["action"] == "wallet-auto")
                 marker = folder / "remember"
                 if result.get("error"):
                     raise ValueError(result["error"])
@@ -62,6 +64,8 @@ def main():
                 elif remember:
                     folder.mkdir(parents=True, exist_ok=True)
                     marker.touch()
+                if "scan" in result or result.get("loginRequired"):
+                    return {"snapshot": None, "scan": {}, **result}
                 return result.get("snapshot")
 
             with patch.object(mall_window, "_run", side_effect=simulated_window):
@@ -71,7 +75,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             subprocess.run(["node", str(Path(__file__).with_suffix(".cjs").resolve()),
-                            str(server.server_port), str(downloads)], cwd=root, check=True, timeout=75)
+                            str(server.server_port), str(downloads)], cwd=root, check=True, timeout=115)
             assert network.call_count == 2, "首次失败后应能重试，已有快照时不重复联网"
             assert deals.prefs(root)["marks"] == {regular["key"]: "used", student["key"]: "used"}
             assert workspace.read(root)["cart"][0]["qty"] == 23

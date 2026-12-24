@@ -1,5 +1,6 @@
 <script setup>
-import { watch, ref, computed } from "vue"
+import { ref, computed } from "vue"
+import { useActiveLoad } from "../composables/useActiveLoad.js"
 import { get } from "../api.js"
 import { state, go, inventory, needLogin, uiGet, uiSet } from "../state.js"
 import { number, stamp, openBom, createBom, actionsCount, localTime } from "../flows.js"
@@ -22,19 +23,16 @@ const views = {
 
 // BOM 计算耗时或失败都不影响首页读库存。
 function observe(path, target, failure, transform = value => value) {
-  const retry = ref(0)
-  watch([() => state.dataVersion, () => path==="/api/dashboard" && state.cartVersion, retry], async (_, old, cleanup) => {
-    let current = true
-    cleanup(() => { current = false })
+  return useActiveLoad([() => state.dataVersion, () => path==="/api/dashboard" && state.cartVersion], async (_, old, current) => {
     failure.value = ""
     try {
       const result = await get(path, null, { quiet: true })
-      if (current) target.value = transform(result)
+      if (current()) target.value = transform(result)
     } catch (e) {
-      if (current) failure.value = e.message
+      if (current()) failure.value = e.message
+      return false
     }
-  }, { immediate: true })
-  return () => retry.value++
+  })
 }
 const load = observe("/api/dashboard", d, error, stats => {
   if (!Object.hasOwn(views, mode.value)) {
@@ -178,7 +176,7 @@ function social() {
      </button>
      <div class="home-links">
        <button @click="openMarket()"><svg class="ic"><use href="#i-ticket"/></svg>{{state.marketCount?state.marketCount+' 张相关券':'立创领券'}}</button>
-       <button @click="go('assistant')"><svg class="ic"><use href="#i-spark"/></svg>问 Codex 怎么买</button>
+       <button @click="go('assistant')"><svg class="ic"><use href="#i-spark"/></svg>备料助手</button>
      </div>
      <section class="recent-log">
       <div class="agenda-head"><h2>最近出入库</h2><button class="link" @click="go('ledger')">账本 →</button></div>

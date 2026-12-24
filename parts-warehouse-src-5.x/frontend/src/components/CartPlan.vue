@@ -1,8 +1,8 @@
 <script setup>
 import { money } from "../market.js"
 
-defineProps({ plan: { type: Object, required: true }, busy: Boolean })
-defineEmits(["preview"])
+defineProps({ plan: { type: Object, required: true }, busy: Boolean, canApply: Boolean })
+defineEmits(["preview", "apply"])
 </script>
 
 <template>
@@ -20,7 +20,10 @@ defineEmits(["preview"])
     <small v-for="c in plan.coupons" :key="c.key">{{ c.brand }} 满 {{ money(c.thresholdCents) }}，{{ c.marginCents ? '多出 ' + money(c.marginCents) : '刚好达标，留意再降价' }}</small>
     <small v-if="!plan.reachesShippingAmount" class="warn">补量后券后不足 ¥9.90，请先比较运费。</small>
     <small>按当前折后比例和历史阶梯推算。请在商城自行改量，等折扣更新后复核。</small>
-    <button class="btn btn-sm" :disabled="busy" @click="$emit('preview')">按新数量复核</button>
+    <div class="plan-actions">
+      <button v-if="canApply" class="btn btn-sm btn-blue" :disabled="busy" @click="$emit('apply')">应用补量到采购清单</button>
+      <button class="btn btn-sm" :disabled="busy" @click="$emit('preview')">按新数量复核</button>
+    </div>
   </section>
 </template>
 
@@ -33,5 +36,5 @@ header span { font-size: var(--fs-xs) }
 .plan-line { padding: 5px 0; border-bottom: var(--bd) }
 .plan-line span { margin-left: auto }
 .plan-line > strong { color: var(--positive); text-align: right; min-width: 3em }
-.cart-plan .btn { margin-top: 10px }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px }
 </style>

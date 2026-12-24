@@ -65,6 +65,11 @@ def exercise(exe, work, legacy, *, relay=False):
     market = records/".market"
     market.mkdir(exist_ok=True)
     (market/"watch.json").write_text('{"marks":{"before":"held"},"watched":["示例"]}',encoding="utf8")
+    (market/"workflow_orders.json").write_text(json.dumps({
+        "schema": "workflow.v1", "received_requests": {"qa-delivery": True},
+        "orders": [{"id": "qa-order", "name": "升级前待收货", "items": [
+            {"id": "qa-line", "model": "R0603", "planned": 100, "received": 17}]}],
+    }, ensure_ascii=False), encoding="utf8")
     (app/"friends-site.txt").write_bytes(b"https://example.invalid")
     (app/"parts-studio.txt").write_bytes(b"test")
     def private_files():
@@ -138,7 +143,7 @@ if __name__ == "__main__":
         with patch.dict(os.environ, LOCALAPPDATA=str(work/"local"), CODEX_HOME=str(work/"codex"),
                         TUANGPARTS_DATA_DIR=""):
             exercise(work/"upgrade-qa.exe", work/"legacy", ROOT/"release/TuangParts-5.2.5-Portable.zip")
-            for v in ("5.2.6","5.2.7","5.2.8"):
+            for v in ("5.2.6","5.2.7","5.2.8","5.2.9"):
                 previous = ROOT/f"release/{v}/TuangParts-{v}-Portable.zip"
                 if previous.exists():
                     exercise(work/"upgrade-qa.exe", work/("relay-"+v), previous, relay=True)

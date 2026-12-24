@@ -1,9 +1,9 @@
 <script setup>
-import { computed, ref, watch, onActivated } from "vue";
+import { computed, ref } from "vue";
+import { useActiveLoad } from "../composables/useActiveLoad.js";
 import {get,post} from "../api.js";
 import {state,toast,ask,changed} from "../state.js";
 import {openBom,createBom,stamp,quantity,number} from "../flows.js";
-import "../styles/project-polish.css";
 const hasPending=id=>Object.values(remaining.value).some(b=>b.projectId===id);
 const items=ref([]), remaining=ref({}),copies=ref({});
 const loading=ref(false), error=ref(""), loaded=ref(false), query=ref(""), pendingDelete=ref("");
@@ -11,24 +11,20 @@ const term=computed(()=>query.value.trim().toLocaleLowerCase());
 const matches=(b,batch="")=>[b.name,b.source,b.batchId||batch].some(x=>String(x||"").toLocaleLowerCase().includes(term.value));
 const projects=computed(()=>items.value.filter(b=>matches(b)));
 const tasks=computed(()=>Object.entries(remaining.value).filter(([k,b])=>matches(b,k)).sort((a,b)=>String(b[1].time).localeCompare(String(a[1].time))));
-let version=0;
-async function load(){
-  const n=++version;
+const load=useActiveLoad([() => state.dataVersion],async (_,previous,current)=>{
   loading.value=true;error.value="";
   try{
     const r=await get("/api/boms",null,{quiet:true});
-    if(n!==version)return;
+    if(!current())return;
     const old=new Map(items.value.map(i=>[i.id,i]));
     for(const i of r.items){
       const prev=old.get(i.id);
       if(!prev||i.held||prev.held||i.revision!==prev.revision)copies.value[i.id]=i.copies;
     }
     items.value=r.items;remaining.value=r.remaining;loaded.value=true;
-  }catch(e){if(n===version)error.value=e.message}
-  finally{if(n===version)loading.value=false}
-}
-onActivated(load);
-watch(()=>state.dataVersion,()=>{if(state.page==="boms")load()});
+  }catch(e){if(current())error.value=e.message;return false}
+  finally{if(current())loading.value=false}
+});
 function start(b){
  if(!b.excelConflictCount&&!quantity(copies.value[b.id]))return;
  openBom(b,copies.value[b.id]);

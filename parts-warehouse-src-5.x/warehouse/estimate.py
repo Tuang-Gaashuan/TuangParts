@@ -305,6 +305,52 @@ def _topups(rows, parts, coupons, current, *, drop=0, normal=None, regular=None,
     return visible, plan
 
 
+def _brand_combos(rows, parts, coupons, current, *, drop=0):
+    """单品牌多行联合凑单（只针对有效已领券，独立复算净省金额，不改变 replan/topups 语义）。"""
+    held = [c for c in coupons if c["mark"] == "held" and c["eligible"]]
+    original = {row["code"]: row for row in rows}
+    combos = []
+    for c in held:
+        relevant = [row for row in rows if _applies(c, row)]
+        if len(relevant) <= 1:
+            continue
+        gap = c["threshold"] - sum(row["amountCents"] for row in relevant)
+        if not 0 < gap < c["amount"]:
+            continue
+        singles, group = threshold.options(relevant, parts, gap, c["amount"], drop, combine=True)
+        if not group or (len(group) <= 1 and singles):
+            continue
+        after = _best(_adjust(rows, group), held)
+        saving = current["payCents"] - after["payCents"]
+        applied = next((v for v in after["applied"] if v["key"] == c["key"]), None)
+        if saving <= 0 or not applied:
+            continue
+        combos.append(dict(
+            key=c["key"],
+            coupon=c["name"],
+            brand=c["brand"],
+            changes=[
+                dict(
+                    code=code,
+                    before=original[code]["actual"],
+                    actual=qty,
+                    extraQty=qty - original[code]["actual"],
+                    addCents=delta,
+                )
+                for code, qty, delta in group
+            ],
+            extraQty=sum(qty - original[code]["actual"] for code, qty, _ in group),
+            addCents=sum(delta for _, _, delta in group),
+            reduceCents=saving,
+            payCents=after["payCents"],
+            marginCents=applied["marginCents"],
+            reachesShippingAmount=after["payCents"] >= 990,
+            shippingAtRisk=after["payCents"] < 990 <= current["payCents"],
+        ))
+    combos.sort(key=lambda x: (x["shippingAtRisk"], -x["reduceCents"], x["extraQty"]))
+    return combos[:6]
+
+
 def _summary(price):
     return {k:price[k] for k in ("subtotalCents","discountCents","payCents","applied")}
 
@@ -372,15 +418,16 @@ def _risk(rows, parts, coupons, stale, complete, observed, drop):
                     c["simulatedGapCents"]=max(0,c["thresholdCents"]-c["simulatedCents"])
                 if not stale:
                     protection, _ = _topups(simulated,parts,scope,price,drop=pct,normal=revised,regular=current)
-    topups, plan = [], None
+    topups, plan, brand_combos = [], None, []
     if complete and not stale:
         topups, plan = _topups(revised, parts, scope, current, combine=len(by_code)==len(rows),
                                simulate=drop, scenarios=scenarios)
+        brand_combos = _brand_combos(revised, parts, scope, current)
     current.update(lines=revised,complete=complete,shippingThresholdCents=990,shippingCents=None,
         staleCoupons=stale,livePrices=False,enteredCount=len(by_code),historical=_summary(historic),
         priceSource="entered" if by_code and len(by_code)==len(rows) else "mixed" if by_code else "history",
         dropPercent=drop,scenarios=scenarios,protection=protection,
-        topups=topups, replan=plan,
+        topups=topups, replan=plan, brandCombos=brand_combos,
         note="单批券前商品小计，不含运费。未填行用历史价，模拟只影响未填行。每品牌一张，最多五张，只计有效已领券。"
              "券后 9.90 元仅为金额条件。加量方案独立比较，改量后须重新核价。")
     return current
@@ -457,15 +504,22 @@ def bom_prices(base, items, parts):
         _, _, actual = studio.purchase_quantities(p, qty)
         try:
             unit = _bom_unit(p, row, qty, actual)
-            # 当前档只用 BOM 返回的折后价。原始阶梯用于筛查值得复核的下一档。
-            levels = [int(t["ladder"]) for t in p["tiers"]]
-            active = max(n for n in levels if 0 < n <= actual)
-            tiers = [dict(ladder=n, priceAfterDiscount=str(unit) if n == active else None) for n in levels]
+            # 当前档只用 BOM 返回的折后价。原始多档阶梯用于筛查值得复核的下一档。
+            raw_tiers = p.get("tiers") or []
+            if raw_tiers:
+                levels = [int(t["ladder"]) for t in raw_tiers]
+                active = max(n for n in levels if 0 < n <= actual)
+                tiers = [dict(ladder=n, priceAfterDiscount=str(unit) if n == active else None) for n in levels]
+            elif p.get("moqSource") == "bom" and type(row.get("minimum")) is int and row["minimum"] > 0:
+                tiers = [dict(ladder=row["minimum"], priceAfterDiscount=str(unit))]
+            else:
+                raise ValueError
             result[code] = dict(p, tiers=tiers, bomCents=row["amountCents"], stock=_available_stock(p, row),
                                 brandId=row.get("brandId") or p.get("brandId"))
-            candidate = _next_tier(dict(p, stock=result[code]["stock"]), actual, include_topup=True)
-            if candidate:
-                extra.append(dict(code=code, quantity=candidate))
+            if len(raw_tiers) > 1:
+                candidate = _next_tier(dict(p, stock=result[code]["stock"]), actual, include_topup=True)
+                if candidate:
+                    extra.append(dict(code=code, quantity=candidate))
         except (InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
             result[code] = dict(p, bomProblem="BOM 报价、参数或实购量待核对，本行未计入")
     if extra:

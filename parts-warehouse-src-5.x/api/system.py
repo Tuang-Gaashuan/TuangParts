@@ -157,7 +157,8 @@ def data_clear():
     victims = [Path(tables.path(d, sub)) for sub in tables.physical_subs() + [UNCAT]]
     victims += [d / ledger.NAME]
     if scope == "all":
-        victims += [d / "workspace.json"]
+        from warehouse import transaction
+        victims += [d / transaction.STATE, d / transaction.WORKFLOW_ORDERS]
         victims += [Path(x["_path"]) for x in bom_lists._all_xlsx(c.data_dir)]
         victims += [d / bom_lists.LEGACY_NAME, d / "品牌库.xlsx"]
         victims += [x for x in (d / "采购清单").glob("采购清单-*") if x.suffix in (".txt", ".json")]

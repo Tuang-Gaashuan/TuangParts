@@ -144,3 +144,42 @@ def test_api_pack_roundtrip():
         a.must(a.post("/api/ledger/undo", {"id": r["record"]["id"]}))
         assert table(a, R)["10k"]["qty"] == "60"
         a.bad(a.post("/api/data/import", files={"x.zip": b"not a zip"}), "ZIP")
+
+
+def test_api_lock_policy():
+    from server import _needs_repo_lock
+
+    unlocked = (
+        "/api/health",
+        "/api/open",
+        "/api/update",
+        "/api/update/latest",
+        "/api/market/parse",
+        "/api/market/wallet",
+        "/api/market/read",
+        "/api/market/workflow",
+        "/api/market/workflow/export",
+        "/api/market/workflow/file",
+        "/api/market/workflow/file/export",
+        "/api/workflow/capabilities",
+        "/api/studio/status",
+        "/api/studio/stage-batches",
+        "/api/social/overview",
+        "/api/studio/read",
+    )
+    locked = (
+        "/api/market/wallet/apply",
+        "/api/items/add",
+        "/api/intake/commit",
+        "/api/settings",
+        "/api/boms/save",
+        "/api/cart",
+        "/api/ledger/undo",
+        "/api/purchase/orders/save",
+        "/api/purchase/orders/receive",
+        "/api/purchase/orders/delete",
+    )
+    for path in unlocked:
+        assert _needs_repo_lock(path) is False, path
+    for path in locked:
+        assert _needs_repo_lock(path) is True, path

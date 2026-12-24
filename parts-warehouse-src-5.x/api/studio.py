@@ -62,8 +62,9 @@ def search():
 
 @bp.post("/api/studio/match")
 def match():
-    b=body()
-    return ok(parts=studio.search(studio.home(ctx()),b.get("q"),b.get("need")))
+    from warehouse import workflow_matching
+    c, b = ctx(), body()
+    return ok(parts=workflow_matching.match_cached(c.data_dir, studio.home(c), b.get("q"), b.get("need")))
 
 
 @bp.post("/api/studio/review")
@@ -77,7 +78,22 @@ def review():
 
 @bp.post("/api/studio/stage")
 def stage():
-    return ok(**studio.transfer(studio.home(ctx()),body(),True))
+    from warehouse import deals
+    c = ctx()
+    req = body()
+    if req.get("autoTopup") is True:
+        snap = deals.snapshot(c.data_dir)
+        coupons = deals.context(snap, deals.prefs(c.data_dir), [])
+        held_ids = list(dict.fromkeys(
+            str(x["id"]).strip()
+            for x in coupons
+            if x.get("eligible") and not x.get("blocked") and x.get("mark") == "held" and x.get("id")
+        ))
+        res = studio.transfer(studio.home(c), req, True, coupon_ids=held_ids, auto_topup=True)
+        if not held_ids and not res.get("topupNote"):
+            res["topupNote"] = "本机暂无有效已领券，已按原清单生成方案"
+        return ok(**res)
+    return ok(**studio.transfer(studio.home(c), req, True))
 
 
 @bp.post("/api/studio/read")

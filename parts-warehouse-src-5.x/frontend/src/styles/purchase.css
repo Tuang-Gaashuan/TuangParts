@@ -1,0 +1,93 @@
+/* 采购清单、核价与收货 */
+.cart-table { min-width: 840px; }
+.cart-table td:first-child { width: 20%; }
+.cart-table .code-col { width: 110px; }
+.cart-table td:nth-child(2) { width: 12%; }
+.cart-table td:nth-child(3) { width: 25%; }
+.cart-overview { margin-block: 4px 13px; font-size: var(--fs-sm); color: var(--text-2); }
+.cart-overview b { color: var(--text); }
+.cart-overview .small-meter { width: 84px; height: 5px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+.small-meter i { display: block; height: 100%; background: var(--signal); border-radius: inherit; }
+.purchase-page .cart-table details { font-size: var(--fs-xs); padding: 2px 6px 4px; white-space: normal; overflow-wrap: anywhere; }
+.purchase-page .cart-table details summary { color: var(--ink); cursor: pointer; line-height: 1.75; }
+.purchase-page .cart-table details[open] small { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--accent-line); }
+.purchase-page .cart-table td .cell-input { border-color: var(--line-soft); background: var(--bg); }
+.purchase-page .cart-table td .cell-input:focus { border-color: var(--accent); background: var(--surface); }
+.purchase-page .cart-table td .cell-input[aria-invalid=true] { border-color: var(--danger); }
+.purchase-page .cart-table td:nth-child(3) .cell-input { display: block; width: 100%; }
+.purchase-page .cart-table td:nth-child(3) input+input { margin-top: 3px; }
+.purchase-page .cart-table td:last-child .iconbtn:hover { color: var(--danger); background: var(--danger-soft); }
+.purchase-page .receipt-items td:first-child { max-width: 300px; overflow-wrap: anywhere; white-space: normal; }
+.purchase-page { container: purchase / inline-size; }
+@container purchase (max-width:900px) {
+  .page .cart-table, .page .cart-table tbody { display: block; width: 100%; min-width: 0; }
+  .page .cart-table thead { display: none; }
+  .page .cart-table tr { display: grid; gap: 10px 14px; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 15px; }
+  .page .cart-table tr+tr { border-top: var(--bd); }
+  .page .cart-table tr td {
+    display: block; align-self: start; white-space: normal; padding: 0; min-width: 0; width: 100%;
+    border: 0; max-width: none; overflow-wrap: anywhere;
+  }
+  .page .cart-table td:not(:last-child)::before {
+    content: attr(data-caption); display: block; color: var(--text-3); font-size: var(--fs-xs);
+    margin-bottom: 4px;
+  }
+  .page .cart-table td .cell-input { width: 100%; min-width: 0; padding: 6px 7px; }
+  .page .cart-table td .actions .code-col { width: auto; flex: 1; }
+  .page .cart-table tr td:nth-child(n+5) { grid-column: 1/-1; }
+  .page .cart-table tr td:last-child .actions { justify-content: flex-end; }
+  .page .table-wrap:has(.cart-table) { max-height: none; overflow: visible; }
+}
+@container purchase (min-width:540px) and (max-width:900px) {
+  .page .cart-table tr { grid-template-columns: minmax(0,1.3fr) minmax(0,1fr) 100px; }
+  .page .cart-table tr td:first-child { grid-row: 1/3; }
+  .page .cart-table tr td:nth-child(3) { grid-area: 2/2/3/4; display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  .page .cart-table tr td:nth-child(3)::before { grid-column: 1/-1; }
+  .page .cart-table tr td:nth-child(3) input+input { margin-top: 0; }
+  .page .cart-table tr td:nth-child(5) { grid-column: 1/2; }
+  .page .cart-table tr td:last-child { grid-column: 2/4; align-self: end; }
+}
+@media (max-width:680px) {
+  .page .purchase-page .cart-table tr td:nth-child(-n+4) { display: block; align-self: start; }
+  .page .purchase-page .cart-table tr td:nth-child(-n+4)::before { margin-bottom: 4px; }
+  .page .purchase-page .cart-table tr td .cell-input.short { width: 100%; }
+}
+@container purchase (max-width:900px) {
+  .page .purchase-page .table-wrap tr:is(:hover, :focus-within):not(.row-dup):not(.selected)>td { background: transparent; }
+  .page .purchase-page .table-wrap tr:is(:hover, :focus-within) { background: var(--row-hover); }
+  .page .cart-overview .spacer { display: none; }
+  .cart-overview { column-gap: 9px; row-gap: 4px; }
+  .page .receipt-items, .page .receipt-items tbody { display: block; width: 100%; min-width: 0; }
+  .page .receipt-items thead { display: none; }
+  .page .receipt-items tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: 14px; gap: 12px; }
+  .page .receipt-items tr+tr { border-top: var(--bd); }
+  .page .receipt-items tr td { display: block; min-width: 0; max-width: none; white-space: normal; padding: 0; border: 0; }
+  .page .receipt-items td::before {
+    content: attr(data-caption); display: block; color: var(--text-3); font-size: var(--fs-xs);
+    margin-bottom: 4px;
+  }
+  .page .receipt-items tr td:is(:first-child, :nth-child(5)) { grid-column: 1/-1; max-width: none; }
+  .page .receipt-items tr td:last-child { grid-area: 3/2; }
+  .page .table-wrap:has(.receipt-items) { max-height: none; overflow: visible; }
+}
+@container purchase (width > 900px) {
+  .purchase-page > .cart-overview, .purchase-page > .table-wrap { --cart-bar: calc(42px * var(--scale)); }
+  .purchase-page > .cart-overview:has(+ .table-wrap) {
+    position: sticky; top: 61px; z-index: 4; min-height: var(--cart-bar); margin: 0;
+    background: var(--bg); flex-wrap: nowrap;
+  }
+  .purchase-page .cart-overview [role=status] {
+    display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px; align-items: center;
+    max-height: 2.5em; overflow: hidden; white-space: nowrap;
+  }
+  .purchase-page .cart-overview [role=status] .link { background: var(--bg); padding-inline-start: 6px; }
+  .purchase-page .table-wrap:has(> .cart-table) { max-height: none; overflow: clip; }
+  .purchase-page .cart-table th { top: calc(61px + var(--cart-bar)); }
+  .purchase-page .cart-table :is(input, button, summary) { scroll-margin-top: calc(72px + var(--cart-bar) + 3.2em); }
+  .purchase-page .cart-table td .cell-input:not([aria-invalid=true], :focus, :hover, :placeholder-shown) {
+    border-color: transparent; background: transparent;
+  }
+  .purchase-page .cart-table tr:is(:hover, :focus-within) td .cell-input:not([aria-invalid=true], :focus) {
+    border-color: var(--line); background: var(--surface);
+  }
+}

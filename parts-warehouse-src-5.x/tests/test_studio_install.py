@@ -28,6 +28,25 @@ def fake(folder, desktop):
     return folder
 
 
+def test_temp_data_never_starts_a_registered_workbench_and_restores_environment():
+    with patch.dict(os.environ, PARTS_STUDIO_HOME="user-choice", TUANGPARTS_DATA_DIR="user-stock"):
+        with TempData() as root, patch.object(si, "installed") as detect, patch.object(studio, "start") as launch:
+            desktop = fake(Path(root) / "registered", True)
+            detect.return_value = [desktop]
+            api = Api(root)
+            assert api.must(api.get("/api/studio/discover"))["current"] is None
+            api.bad(api.get("/api/studio/status"), "未发现 PartsStudio")
+            assert not api.must(api.get("/api/workflow/capabilities"))["connected"]
+            detect.assert_not_called()
+            launch.assert_not_called()
+            with TempData() as inner:
+                assert os.environ["TUANGPARTS_DATA_DIR"] == inner
+            assert os.environ["TUANGPARTS_DATA_DIR"] == root
+            assert os.environ["PARTS_STUDIO_HOME"] == ""
+        assert os.environ["TUANGPARTS_DATA_DIR"] == "user-stock"
+        assert os.environ["PARTS_STUDIO_HOME"] == "user-choice"
+
+
 def test_registered_install_and_hint_are_distinct_and_explicit_path_wins():
     with TempData() as root, patch.dict(os.environ,LOCALAPPDATA=root):
         os.environ.pop("PARTS_STUDIO_HOME",None)

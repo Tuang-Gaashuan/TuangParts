@@ -28,7 +28,8 @@ def check_preferences_and_wallet(win, check, root):
     check(win, "!document.querySelector('.preferences')")
     click('.rail [aria-label="立创领券"]')
     check(win, "!!document.querySelector('.voucher')")
-    button(".market-page button", "同步我的券")
+    # 主按钮会直接打开官方扫码页。自检只走临时仓库的本地券面导入。
+    click('.wallet-entry [aria-label="登录与导入"]:enabled')
     button(".wallet button", "粘贴券面")
     check(win, "!!document.querySelector('.wallet textarea')")
     win.evaluate_js("""(function(){

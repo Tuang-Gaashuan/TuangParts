@@ -12,8 +12,8 @@ _FIELDS = {
               "型号", "元件型号", "厂商型号", "商品型号", "model", "partnumber", "名称", "name"),
     "fallback": ("型号", "元件型号", "厂商型号", "商品型号", "model", "partnumber", "名称", "name"),
     "value": ("设计值", "标称", "标称值", "value", "值", "comment"),
-    "code": ("lcsc", "lcscpart#", "lcscpartnumber", "supplierpart", "原立创号", "立创编号", "立创编码",
-             "立创料号", "立创商城编号", "嘉立创编号", "c编码", "商品编码", "商品编号"),
+    "code": ("lcsc", "lcscpart#", "lcscpart", "lcscpartnumber", "supplierpart", "原立创号", "立创编号", "立创编码",
+             "立创料号", "立创商城编号", "嘉立创编号", "c编码", "c码", "商品编码", "商品编号", "code"),
     "purchase": ("采购厂号", "选用料号", "采购或取用型号", "采购或取用厂号", "用券增购", "实购或取用"),
     "plan": ("方案",),
     "boards": ("装配板序",),
@@ -119,15 +119,22 @@ def _board_numbers(text, line):
     return set(numbers)
 
 
-def parse(rows, sheet=""):
+def parse(rows, sheet="", *, for_pricing=False):
     score, index, cols = header(rows)
+    # 单独核价也接收只有型号 / 编码及数量的清单。优先级低于带位号的原板表。
+    if not score and for_pricing:
+        for index, row in enumerate(rows[:20]):
+            cols = _columns(row)
+            if "qty" in cols and cols.keys() & {"model", "code", "value"}:
+                score = 1
+                break
     if not score:
         return None
     from_quote = "purchase" in cols
     if from_quote and not {"original", "refs"}.issubset(cols):
         raise ValueError("采购方案缺少原板型号或位号，请用单板 BOM 导入，避免把实购数量当成单板用量")
     items, seen = {}, set()
-    dropped = counted = merged = 0
+    dropped = counted = merged = partial_refs = 0
     split_rows, plans = {}, set()
     for line, row in enumerate(rows[index + 1:], index + 2):
         def get(key):
@@ -136,7 +143,10 @@ def parse(rows, sheet=""):
 
         model = get("original") if from_quote else get("model") or get("fallback")
         value, ref = get("value"), get("refs")
-        code = withdraw_match.explicit_code(get("trace" if from_quote else "code"))
+        raw_code = get("trace" if from_quote else "code")
+        code = withdraw_match.explicit_code(raw_code)
+        if for_pricing and not code and not from_quote:
+            code = raw_code.upper()  # 保留错误输入，供核价页标出无效编码。
         flag = get("assembly")
         if (_OMIT.match(flag) or flag.casefold() in ("0", "false", "否", "no")
                 or get("exclude").casefold() in ("1", "true", "yes", "y", "是", "✓", "x", "dnp", "dnf", "dni", "选装")
@@ -173,11 +183,16 @@ def parse(rows, sheet=""):
             seen.add(pos.upper())
         if get("qty") and not from_quote:
             qty = units(get("qty"), f"第 {line} 行数量")
-            if refs and qty != len(refs):
+            if for_pricing and refs and qty > len(refs):
+                # 报价表可能仅列样例位号，保留明确的采购数量并向用户提示。
+                partial_refs += 1
+            elif refs and qty != len(refs):
                 raise ValueError(f"第 {line} 行数量为 {qty}，与 {len(refs)} 个位号不符，请核对单板用量")
         else:
             qty = len(refs)
             counted += qty
+        if for_pricing and not qty:
+            raise ValueError(f"第 {line} 行缺少有效数量或位号，无法计算采购量")
         prefix = re.match(r"[A-Za-z]+", ref)
         prefix = prefix[0].upper() if prefix else ""
         # 采购替代行的封装和品牌属于实际采购件，不能反填为原板选型条件。
@@ -210,5 +225,8 @@ def parse(rows, sheet=""):
             entry["note"] = "；".join(filter(None, (entry["note"], note)))
         if prefix == "RN":
             entry["sub"] = "排阻"
+    if for_pricing:
+        return dict(items=list(items.values()), dropped_nc=dropped, partialRefs=partial_refs,
+                    bomSheet=sheet, fromQuote=from_quote, mergedBoardRows=merged)
     return dict(items=category_match.enrich(list(items.values())), mode="rules", dropped_nc=dropped,
                 countedRefs=counted, bomSheet=sheet, fromQuote=from_quote, mergedBoardRows=merged)

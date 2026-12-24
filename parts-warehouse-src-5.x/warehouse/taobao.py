@@ -352,12 +352,13 @@ def parse_orders(text: str, limit: int | None = None) -> list[dict]:
     return out
 
 
-def read_orders(max_len: int = 20000, settle: float = 2.0, attempts: int = 3) -> dict:
+def read_orders(max_len: int = 36000, settle: float = 2.0, attempts: int = 3) -> dict:
     """打开「已买到的宝贝」并读回订单条目（页面是异步渲染的，失败会重试 + 滚动）。"""
     nav = _run("navigate", {"page": "order"})
     if not nav.get("ok"):
         return nav
     content, items = "", []
+    truncated = False
     for attempt in range(attempts):
         time.sleep(settle + attempt * 0.8)
         page = _run("read_page_content", {"maxLength": max_len})
@@ -365,13 +366,34 @@ def read_orders(max_len: int = 20000, settle: float = 2.0, attempts: int = 3) ->
             content = (page.get("result") or {}).get("content", "") or content
             items = parse_orders(content)
             if items:
+                truncated = len(content) >= max_len
+                # 首次抓到订单且文本接近上限时，向下滚动补充读取一次并去重合并
+                if len(content) >= int(max_len * 0.9):
+                    _run("scroll_page", {"deltaY": 1200})
+                    time.sleep(0.8)
+                    more = _run("read_page_content", {"maxLength": max_len})
+                    if more.get("ok"):
+                        more_content = (more.get("result") or {}).get("content", "") or ""
+                        if more_content:
+                            truncated = truncated or len(more_content) >= max_len
+                            seen = {(it.get("orderId"), it.get("lineNo"), it.get("title")) for it in items}
+                            for extra in parse_orders(more_content):
+                                key = (extra.get("orderId"), extra.get("lineNo"), extra.get("title"))
+                                if key not in seen:
+                                    seen.add(key)
+                                    items.append(extra)
+                            if len(more_content) > len(content):
+                                content = more_content
                 break
         if attempt == 0:
             _run("scroll_page", {"deltaY": 600})
     note = ""
     if not items:
-        note = "没有读到商品。请在淘宝桌面版登录并打开「已买到的宝贝」，也可粘贴订单或导入表格。"
-    elif len(content) >= max_len:
+        if any(w in content for w in ("扫码登录", "密码登录", "请登录")):
+            note = "淘宝桌面版尚未登录，请先登录后打开「已买到的宝贝」"
+        else:
+            note = "没有读到商品。请在淘宝桌面版登录并打开「已买到的宝贝」，也可粘贴订单或导入表格。"
+    elif truncated:
         note = "仅读取到当前已加载的部分记录，较早订单可分批粘贴或导入表格。"
     return {"ok": True, "items": items, "count": len(items),
             "chars": len(content), "note": note}

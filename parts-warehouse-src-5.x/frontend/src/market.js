@@ -1,4 +1,4 @@
-import {state,go,toast} from "./state.js"
+import { marketState, route, workspace, cartState, go, toast } from "./state.js"
 import {post,DESKTOP} from "./api.js"
 
 export const native=(action,payload={},opt)=>post("/api/market/desktop",{...payload,action},opt)
@@ -22,31 +22,61 @@ export function topupRisk({priceRisk:r,simulatedGapCents},dropPercent){
   return notes.join("")
 }
 export function openMarket(tab="matches"){
-  go("market",{marketTab:tab,marketJump:(state.marketJump||0)+1,marketNotice:null})
+  go("market",{marketTab:tab,marketJump:route.marketJump+1})
 }
-let last=0, pending=0,serial=0
+let last = 0, pending = 0, serial = 0, refreshPending = false
 export function resetMarket(){
   last=0
   serial++
   pending=0
-  Object.assign(state,{marketCount:0,marketNotice:null,marketTab:"matches"})
+  refreshPending = false
+  marketState.marketCount=0
+  marketState.marketNotice=null
+}
+// 领券页的完整结果优先于更早启动的后台摘要。
+export function acceptMarketBoard(board, couponsChanged) {
+  serial++
+  pending = 0
+  refreshPending = false
+  last = Date.now()
+  marketState.marketCount = board.stale || board.prefs.mode === "off" ? 0 : board.relevant
+  if (couponsChanged) marketState.couponVersion++
 }
 export async function checkMarket(force=false){
-  if(pending||(!force&&Date.now()-last<25*60*1000))return
+  if (route.page === "market" || (!force && Date.now()-last < 25*60*1000)) return
+  if (pending) {
+    if (force) refreshPending = true
+    return
+  }
   const id=++serial
+  const profile = workspace.profileVersion
+  const data = workspace.dataVersion
+  const cart = cartState.cartReady ? cartState.cartVersion : null
+  const coupons = marketState.couponVersion
   pending=id
   try{
     const d=await post("/api/market/read",{summary:true,refresh:"auto"},{quiet:true})
-    if(id!==serial)return
+    if (id !== serial || route.page === "market" || profile !== workspace.profileVersion ||
+        coupons !== marketState.couponVersion) return
+    if (data !== workspace.dataVersion || (cart != null && cart !== cartState.cartVersion)) return
     last=Date.now()
-    state.marketCount=d.stale?0:d.relevant
-    if(d.notice&&state.page!=="market"){
-      state.marketNotice=d.notice
+    marketState.marketCount=d.stale?0:d.relevant
+    if(d.notice&&route.page!=="market"){
+      marketState.marketNotice=d.notice
       if(d.notice.desktop&&DESKTOP&&(document.hidden||!document.hasFocus())){
         native("notify",{message:d.notice.message},{quiet:true}).catch(()=>{})
       }
     }
-  }catch{}finally{if(pending===id)pending=0}
+  } catch { /* 后台摘要失败仍可在领券页手动刷新。 */ }
+  finally {
+    if (pending === id) {
+      pending = 0
+      if (refreshPending) {
+        refreshPending = false
+        checkMarket(true)
+      }
+    }
+  }
 }
 export async function center(){
  if(DESKTOP){try{await native("center")}catch{}}

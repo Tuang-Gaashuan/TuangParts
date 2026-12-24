@@ -26,6 +26,24 @@ def chat_url(base_url: str) -> str:
     return b + ("/chat/completions" if re.search(r"/v\d+$", b) else "/v1/chat/completions")
 
 
+def _http_error_message(r: httpx.Response) -> str:
+    """尽量从非 2xx JSON 错误体中提取可读原因，避免只抛裸 HTTP 状态码。"""
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"]).strip()[:300]
+        if isinstance(err, str) and err.strip():
+            return err.strip()[:300]
+        if isinstance(data.get("message"), str) and data["message"].strip():
+            return data["message"].strip()[:300]
+    text = (r.text or "").strip()
+    return text[:200] if text else ""
+
+
 class Client:
     def __init__(self, cfg: dict):
         if not cfg:
@@ -41,7 +59,11 @@ class Client:
             body["max_tokens"] = max_tokens
         r = httpx.post(chat_url(self.cfg.get("base_url", "")), json=body, timeout=timeout,
                        headers={"Authorization": f"Bearer {self.cfg.get('api_key', '')}"})
-        r.raise_for_status()
+        if not r.is_success:
+            detail = _http_error_message(r)
+            if detail:
+                raise RuntimeError(f"AI 接口返回 HTTP {r.status_code}：{detail}")
+            r.raise_for_status()
         data = r.json()
         u = data.get("usage") or {}
         p, c = u.get("prompt_tokens") or 0, u.get("completion_tokens") or 0

@@ -1,0 +1,42 @@
+/* 共享介绍、借还和联系人 */
+@media (max-width:640px) {
+  .loan .spacer { flex-basis: 160px; }
+}
+.loan-filter>select { min-width: 165px; }
+@media (max-width:640px) {
+  .loan-filter .grow { flex-basis: 100%; }
+}
+.friend-intro .station { min-height: 215px; padding: 27px 34px; margin-bottom: 28px; }
+.friend-intro .station h2 { font-size: calc(25px * var(--scale)); margin: 3px 0; }
+.station small { font: 600 14px var(--num); color: var(--pcb-text); }
+.station p { margin: 6px 0 17px; color: #e0e8f1; }
+.station .chip-art { position: absolute; right: 4%; width: min(36%,310px); color: var(--pcb-text); }
+.station .primary-paper { background: var(--pcb-text); color: #18202b; border: 0; }
+.friend-intro .steps { padding: 18px 0 26px; gap: 27px; }
+.friend-intro .steps>div {
+  border-radius: 0; box-shadow: none; border: 0; background: none; padding: 12px 20px 12px 0;
+  border-right: var(--bd);
+}
+.friend-intro .steps>div:last-child { border: 0; }
+.friend-intro>.row-title h2 { font-size: calc(18px * var(--scale)); }
+.invites-host>.row-title { margin: 0; flex-wrap: wrap; }
+.invites-host small { overflow-wrap: anywhere; }
+@media (max-width:880px) {
+  .station .chip-art { right: 0; }
+  .friend-intro .steps>div { border: 0; padding: 0; }
+}
+@media (max-width:680px) {
+  .friend-intro .station { min-height: 0; padding: 19px; }
+  .friend-intro .station .chip-art { right: -5%; width: 44%; }
+  .station p { font-size: var(--fs-sm); }
+}
+.record-filter { padding-block: 12px; margin-bottom: 4px; border-bottom: var(--separator); }
+.record-panel .loan > .spacer { flex: 1 1 240px; }
+.record-panel .loan .tag { white-space: nowrap; }
+.record-panel .loan p { color: var(--text-2); line-height: 1.5; }
+.friends-page :is(.loan-filter, .record-filter) input { flex: 1 1 250px; }
+.friends-page :is(.loan-filter, .record-filter) select { max-width: min(100%,280px); text-overflow: ellipsis; }
+@media (max-width:760px) {
+  .page .friends-page .record-filter select { flex: 1 1 130px; }
+  .page .record-panel .loan > .spacer { flex: 1 1 68%; }
+}

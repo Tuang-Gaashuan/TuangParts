@@ -108,7 +108,7 @@ def test_order_shop_goes_to_note():
              {"title": "纯棉袜子 男士", "shop": "袜子店", "qty": 1}]
     res = order_ai.classify(items, None)
     out = order_ai.to_intake(items, res["results"])
-    assert out[0]["brand"] == "" and "某某电子" in out[0]["note"] and out[0]["qty"] == "3" and out[0]["stock"]
+    assert out[0]["brand"] == "德州仪器(TI)" and "某某电子" not in out[0]["brand"] and "某某电子" in out[0]["note"] and out[0]["qty"] == "3" and out[0]["stock"]
     assert not out[1]["stock"]
 
 

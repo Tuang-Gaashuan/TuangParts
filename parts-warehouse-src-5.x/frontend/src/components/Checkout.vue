@@ -2,13 +2,14 @@
 import { computed, nextTick, ref } from "vue"
 import { post, upload } from "../api.js"
 import { money, shortMoney, topupRisk } from "../market.js"
+import { applyTopupToCart } from "../flows.js"
 import { toast } from "../state.js"
 import Modal from "./Modal.vue"
 import CartPlan from "./CartPlan.vue"
 import CartReader from "./CartReader.vue"
 
 const props = defineProps({ initial: { type: Object, required: true }, batch: Array, title: String, couponConflicts: Function })
-const emit = defineEmits(["close", "apply"])
+const emit = defineEmits(["close", "apply", "applied"])
 const quote = ref(props.initial)
 const conflicts = computed(() => props.couponConflicts?.(quote.value) || [])
 const original = ref(props.initial)
@@ -172,6 +173,24 @@ function selectFile(e){
  if(file)calculate("sheet",file)
 }
 function close(){if(!busy.value)emit("close")}
+async function applyTopup(changes, note = "") {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const ok = await applyTopupToCart(changes, { note })
+    if (ok) {
+      emit("applied")
+      emit("close")
+    }
+  } finally {
+    busy.value = false
+  }
+}
+function applyReplan() {
+  const plan = quote.value?.replan
+  if (!plan?.changes?.length) return
+  applyTopup(plan.changes, `预计少付 ${money(plan.reduceCents)}，改量后请在商城核对实际折后价。`)
+}
 </script>
 <template>
 <Modal wide @close="close">
@@ -234,7 +253,7 @@ function close(){if(!busy.value)emit("close")}
     </div>
     <p>商品 {{money(quote.subtotalCents)}} · 已领抵扣 {{money(quote.discountCents)}}</p>
     <p class="review-diff" v-if="preview">较原单券后 {{money(original.payCents)}}，{{diff(quote.payCents-original.payCents)}}</p>
-    <CartPlan v-if="quote.replan" :plan="quote.replan" :busy="busy" @preview="previewPlan"/>
+    <CartPlan v-if="quote.replan" :plan="quote.replan" :busy="busy" :can-apply="!batch" @preview="previewPlan" @apply="applyReplan"/>
     <p v-if="quote.staleCoupons" class="warn">活动记录过期或尚未更新，暂停抵扣。</p>
     <p v-if="quote.lines.some(x=>x.brandWarning)" class="warn">部分商品的品牌待核对，暂不参与抵扣和补量。</p>
     <p v-if="quote.priceSource==='mixed'" class="warn">还有 {{quote.lines.length-quote.enteredCount}} 行按历史价，整单金额仍需核实。</p>
@@ -250,7 +269,10 @@ function close(){if(!busy.value)emit("close")}
     <p class="hint" v-if="!opportunities.length&&!quote.lost.length">本批没有可计入的已领券。请在「立创领券」核对持券状态。</p>
     <p v-if="quote.replan && alternatives.length" class="hint">其他单项选择，不能与自动配单叠加。</p>
     <div v-for="x in alternatives" :key="x.key+x.code" class="add-option">
-     <b>{{x.code}} 加 {{x.extraQty}} 件，预计少付 {{money(x.reduceCents)}}</b>
+     <div class="add-option-head">
+      <b>{{x.code}} 加 {{x.extraQty}} 件，预计少付 {{money(x.reduceCents)}}</b>
+      <button v-if="!batch" class="link" :disabled="busy" @click="applyTopup([{code:x.code,actual:x.actual,extraQty:x.extraQty}],'预计少付 '+money(x.reduceCents)+'，改量后请在商城核对实际折后价。')">采纳到清单</button>
+     </div>
      <small>增至 {{x.actual}} 件，券后 {{money(x.payCents)}}，{{x.kind==='tier'?'进入更低单价阶梯':'超门槛 '+money(x.marginCents)}}。{{priceLabel(x)}}。</small>
      <small class="warn" v-if="x.lost?.length">少用 {{x.lost.length}} 张原券，已计入比较。</small>
      <small class="warn" v-if="x.priceRisk||x.simulatedGapCents">{{topupRisk(x,quote.dropPercent)}}</small>
@@ -282,4 +304,5 @@ function close(){if(!busy.value)emit("close")}
 .plan-review { display: grid; grid-template-columns: 1fr auto; gap: 4px; margin-bottom: 15px }
 .plan-review small { grid-column: 1 / -1 }
 .plan-review strong, .review-diff { color: var(--ink) }
+.add-option-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap }
 </style>

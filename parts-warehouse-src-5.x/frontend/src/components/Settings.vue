@@ -10,7 +10,6 @@ import SettingsAppearance from "./SettingsAppearance.vue";
 import SettingsAi from "./SettingsAi.vue";
 import StudioSettings from "./StudioSettings.vue";
 import UpdateSettings from "./UpdateSettings.vue";
-import "../styles/preferences.css";
 
 const emit = defineEmits(["close", "saved"]);
 const TABS = [
@@ -81,7 +80,7 @@ const targetName=computed(()=>{
   return [type,"@"+u.handle,u.server,u.offline?"离线访问":""].filter(Boolean).join(" · ");
 });
 const point=ref(""), restore=ref(null);
-const columns={rows:"库存行",unclassified:"未分类",boms:"BOM",holds:"预留项目",cart:"采购行",receipts:"实收行",ledger:"账本"};
+const columns={rows:"库存行",unclassified:"未分类",boms:"BOM",holds:"预留项目",cart:"采购行",workflowOrders:"待收货单",receipts:"项目实收行",ledger:"账本"};
 async function savePoint(){
  if(!await flushCart())return;
  busy.value=true;
