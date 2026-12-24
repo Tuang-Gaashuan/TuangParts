@@ -1,7 +1,6 @@
 """仓库只读视图。返回值不含备注、原始表路径、用户配置或登录凭据。"""
 from collections import Counter
-import json
-import unicodedata
+from warehouse import replenishment
 from warehouse.inventory import OpError
 from warehouse import bom_lists, lookup, planning, project_progress, studio, tables, workspace, withdraw_match
 from warehouse.util import identity, parse_qty, units
@@ -19,7 +18,6 @@ def item_fields(item):
 
 
 def summary(root):
-    from api.browse import _low
     aux = workspace.read(root)
     tabs = tables.all_tables(root, with_uncat=True)
     formal = {s: rows for s, rows in tabs.items() if s != tables.UNCAT}
@@ -27,8 +25,8 @@ def summary(root):
     held = sum(workspace.reserved(aux).values())
     return dict(kinds=sum(map(len, formal.values())), quantity=total, reserved=held,
                 available=max(0, total-held), unclassified=len(tabs.get(tables.UNCAT, [])),
-                low=len(_low(root, 10)), projects=len(bom_lists._all_xlsx(root)),
-                cartLines=len(aux.get("cart", [])), scope="原仓库，未分类未计入可用库存")
+                low=sum(it["unlistedQty"] > 0 for it in replenishment.stock(root, data=aux)), projects=len(bom_lists._all_xlsx(root)),
+                cartLines=len(workspace.cart_rows(aux)), scope="原仓库，未分类未计入可用库存")
 
 
 def search(root, q, limit=20, offset=0, locations=True):
@@ -66,26 +64,15 @@ def plan_result(root, b, copies=None, locations=True, *, saved=None, data=None):
         b = dict(b, copies=copies, simulation=True)
     p = planning.plan(root,b,saved=saved,data=data)
     lines = []
-    used=Counter()
-    for pick in p["lines"]:
-        used[(pick["sub"],tuple(pick["key"]))]+=pick["qty"]
     for index,m in zip(p["rootIndices"],p["results"]):
         line = dict(**item_fields(m["item"]), required=m["need"], allocated=m["allocated"],
                     friendQty=m["friendQty"], missing=m["missing"], review=m["review"],
                     rootIndex=index, reviewReason=m.get("reviewReason",""),
                     creditWarning=m.get("creditWarning",""))
         if m["missing"]:
-            # 不复用本行或其他行已分配的库存。替代建议只显示同型号或标称值、同封装的候选。
-            pkg=withdraw_match.normalized_package(m["item"].get("package"))
-            alternatives=[]
-            for r in m.get("candidates",[]):
-                if (not pkg or r["match_type"]!="similar" or "型号不同" in r["pkg_note"]
-                    or withdraw_match.normalized_package(r["package"])!=pkg):
-                    continue
-                remaining=int(r["qty"])-used.get((r["subcat"],tuple(r["key"])),0)
-                if remaining>0:
-                    alternatives.append(dict(**item_fields(r),available=remaining,reason=clean(r["pkg_note"])))
-            line["alternatives"]=alternatives[:3]
+            # 与核料页面共享已扣预留和本批分配的候选，禁止透传库存身份中的库位。
+            line["alternatives"]=[dict(**item_fields(r),available=r["available"],basis=clean(r["basis"]),
+                                       reason=clean(r["pkg_note"])) for r in m["alternatives"][:3]]
         if locations:
             line["picks"] = [{k: x[k] for k in ("name", "sub", "qty", "location")} for x in m["picks"]]
         lines.append(line)
@@ -102,63 +89,18 @@ def check_bom(root, ident, copies=None, locations=True, remaining=None):
     return plan_result(root,b,locations=locations,saved=saved,data=data)
 
 
-def _material(item):
-    """与桌面采购来源一致，防止同一批次改行、换料后抵扣旧用途。"""
-    fields = [item.get(k) for k in ("name","brand","package","spec")] + [withdraw_match.item_code(item)]
-    return tuple(unicodedata.normalize("NFKC",str(v or "")).strip() for v in fields)
-
-
-def _listed(item, qty):
-    """只认购物车显式来源。混合来源中任何一条无效或越量，整行都不推测用途。"""
-    sources = item.get("sources")
-    counted = Counter()
-    if not isinstance(sources,list):
-        return counted
-    for source in sources:
-        if not isinstance(source,dict):
-            return Counter()
-        n = source.get("qty")
-        if type(n) is not int or not 0 < n <= qty:
-            return Counter()
-        qty -= n
-        material = None
-        if "material" in source:
-            try:
-                fields = json.loads(source["material"])
-            except (ValueError, TypeError, RecursionError):
-                return Counter()
-            if not isinstance(fields,list) or len(fields)!=5 or not all(isinstance(v,str) for v in fields):
-                return Counter()
-            material = tuple(fields)
-        if source.get("kind")=="bom":
-            batch, index = source.get("batchId"), source.get("rootIndex")
-            if not isinstance(batch,str) or not batch.strip() or type(index) is not int or index < 0:
-                return Counter()
-            counted[("bom",batch,index,material)] += n
-        elif source.get("kind")=="low":
-            key = source.get("lowKey")
-            if not isinstance(key,str) or not key.strip():
-                return Counter()
-            counted[("low",key,material)] += n
-        else:
-            return Counter()
-    return counted
-
-
-def demands(root):
+def _project_needs(root, aux):
     """各来源单列。补库建议不与 BOM 或采购清单相加，不把项目间重复需求当成额外用量。"""
-    from api.browse import _low
-    aux = workspace.read(root)
     out, errors = [], []
     listed = Counter()
-    for item in aux.get("cart", []):
+    for item in workspace.cart_rows(aux):
         if not isinstance(item, dict):
             continue
         try:
             qty = units(item.get("qty"))
         except ValueError:
             qty = 0
-        counted = _listed(item,qty)
+        counted = replenishment.linked(item,qty)
         listed.update(counted)
         out.append(dict(**item_fields(item), source="cart", qty=qty, label="采购清单",
                         linkedQty=sum(counted.values())))
@@ -170,22 +112,38 @@ def demands(root):
             for m, entry in zip(plan["lines"],b["items"]):
                 if m["missing"]:
                     row = ("bom",plan["batchId"],m["rootIndex"])
-                    n = listed[row+(None,)] + listed[row+(_material(entry["item"]),)]
+                    n = listed[row+(None,)] + listed[row+(replenishment.material(entry["item"]),)]
                     out.append(dict(m, source="bom", qty=m["missing"], label=clean(b["name"]),
                                     project=b["projectId"], projectId=b["projectId"], held=b["held"],
                                     remaining=plan["remaining"], batchId=plan["batchId"],
                                     listedQty=n, unlistedQty=max(0,m["missing"]-n)))
         except (OpError, ValueError, TypeError, KeyError, ArithmeticError, IndexError, RuntimeError):
             errors.append(clean(b["name"]) + ("（Excel 存在差异）" if (saved or {}).get("excelConflicts") else ""))
-    for item in _low(root, 10):
-        n = listed[("low",item["lowKey"],None)] + listed[("low",item["lowKey"],_material(item))]
-        qty = max(0,item["threshold"]-item["qty"])
-        out.append(dict(**item_fields(item), source="low", qty=qty, lowKey=item["lowKey"],
-                        listedQty=n, unlistedQty=max(0,qty-n),
-                        label="常备料" if item["pinned"] else "补货建议", pinned=item["pinned"],
-                        threshold=item["threshold"], onHand=item["qty"]))
-    return dict(items=out, errors=errors, counts=dict(Counter(x["source"] for x in out)),
-                note="每批独立试算，可用库存可能重复。已列仅计明确关联的采购量，未到货仍算缺料。采购、BOM 与补货请勿直接相加。")
+    return out, errors
+
+
+def restock_review(root, items, aux):
+    if not items:
+        return []
+    needs, errors = _project_needs(root, aux)
+    replenishment.review(items, needs, errors)
+    return errors
+
+
+def demands(root, *, low_scope="default"):
+    aux = workspace.read(root)
+    out, errors = _project_needs(root, aux)
+    items = replenishment.stock(root, data=aux, scope=low_scope)
+    replenishment.review(items, out, errors)
+    for it in items:
+        out.append(dict(**item_fields(it), source="low", qty=it["gap"], lowKey=it["lowKey"],
+                        label="常备料" if it["pinned"] else "芯片" if it["family"] == "chip" else "补货建议", onHand=it["qty"],
+                        **{k: it[k] for k in ("pinned", "held", "available", "threshold", "listedQty",
+                           "unlistedQty", "targetQty", "review", "projectCount", "otherCartQty", "family",
+                           "issueCount", "usedQty", "lastIssued", "frequent", "depleted")}))
+    return dict(items=out, errors=errors, counts=dict(Counter(x["source"] for x in out)), lowScope=low_scope,
+                note="默认提醒电子元件和常备料。芯片下限 2 件，其他 10 件，常备按库位自定。近 90 天有效出库至少 2 笔的电子料标为常用。"
+                     "补货扣除项目预留。已列仅计明确关联量，未到货仍算缺料。领空和重叠需求请单独核对，项目分批试算，不直接相加。")
 
 
 def candidates(base, need, limit=8):

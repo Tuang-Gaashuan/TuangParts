@@ -1,5 +1,6 @@
-import { computed, ref, watch } from "vue"
+import { computed, ref, shallowRef, toRef, watch } from "vue"
 import { get, post } from "../api.js"
+import { useActiveLoad } from "../composables/useActiveLoad.js"
 import { go, needLogin, state, toast, findFriend, openShared } from "../state.js"
 
 // 旧版 Excel 可能保留 “1,000 件” 的原始文本。与后端 parse_qty 保持一致。
@@ -9,30 +10,42 @@ export function pieces(it) {
 }
 
 export const available = it => Math.max(0, pieces(it) - (it.held || 0))
-export const needed = it => Math.max(1, (it.threshold || 0) - pieces(it))
+export const needed = it => it.lowKey ? it.unlistedQty : 1
+
+// 主动核对某行时清除旧筛选。普通导航仍保留用户离开时的视图。
+export const restockTarget = toRef(state, "restockTarget")
+export function openRestock(it) {
+  go("lowstock", {restockTarget: {profile:state.profileVersion, name:it.name, lowKey:it.lowKey,
+    mode:it.unlistedQty ? "pending" : it.gap ? "covered" : "pinned"}})
+}
+
+export function issueText(it) {
+  return it.issueCount ? `近 90 天领用 ${it.issueCount} 笔 · ${it.usedQty} 件` : ""
+}
 
 // 合并库存只对缺料提出建议。逐行共用一次分配，自动核料不会发起申请或扣减。
 export function useCoverage(lines) {
   const results = ref({})
-  watch([lines, () => state.inbox?.sharedVersion], ([rows], _, cleanup) => {
-    results.value = {}
-    if (!state.inbox?.sharedCount || !rows.length || rows.length>3000) return
-    let current = true
-    const timer = setTimeout(async () => {
-      const needs = rows.map(({item,qty})=>({name:item.name,package:item.package,spec:item.spec,brand:item.brand,code:item.code,qty}))
-      try {
-        const data = await post("/api/social/match_local", {needs,combined:true}, {quiet:true})
-        if (current) results.value = Object.fromEntries(rows.map(({index},i)=>[index,data.results[i]]))
-      } catch { /* 共享建议不可用时保留本机核料结果。 */ }
-    }, 65)
-    cleanup(()=>{current=false;clearTimeout(timer)})
-  }, {immediate:true})
+  const version = computed(() => state.inbox?.sharedVersion)
+  const matched = shallowRef(null)
+  const coverage = computed(() => matched.value?.rows === lines.value &&
+    matched.value?.version === version.value && state.inbox?.sharedCount ? results.value : {})
+  useActiveLoad([lines, version, () => state.inbox?.sharedCount], async ([rows, stamp, count], _, current) => {
+    if (!count || !rows.length || rows.length>3000) return
+    const needs = rows.map(({item,qty})=>({name:item.name,package:item.package,spec:item.spec,brand:item.brand,code:item.code,qty}))
+    try {
+      const data = await post("/api/social/match_local", {needs,combined:true}, {quiet:true})
+      if (!current()) return
+      results.value = Object.fromEntries(rows.map(({index},i)=>[index,data.results[i]]))
+      matched.value = {rows,version:stamp}
+    } catch { return false }
+  }, {delay:65})
   function choose(index,item,qty,binding=null) {
-    const row=results.value[index]
+    const row=coverage.value[index]
     if(row?.item) return openShared(row.item,row.available,binding)
     return findFriend(item,qty,binding)
   }
-  return {results,choose}
+  return {results:coverage,choose}
 }
 
 export function shareStock(it) {
@@ -67,17 +80,19 @@ export function useStockSearch(query, limit, scope=computed(()=>"both")) {
     }
   }
 
-  watch([query, () => state.dataVersion, () => state.inbox?.sharedVersion, scope], ([q], old, cleanup) => {
-    result.value = null
-    pending.value = false
-    error.value = ""
-    if (!q) return
-    const timer = setTimeout(run, old.length && q!==old[0] ? 80 : 0)
-    cleanup(() => {
-      clearTimeout(timer)
-      generation++
-    })
-  }, { immediate: true })
+  watch(() => query.value ? [query.value, state.dataVersion, state.inbox?.sharedVersion, scope.value] : null,
+    (key, old, cleanup) => {
+      const q = key?.[0]
+      result.value = null
+      pending.value = false
+      error.value = ""
+      if (!q) return
+      const timer = setTimeout(run, old !== undefined && q !== old?.[0] ? 80 : 0)
+      cleanup(() => {
+        clearTimeout(timer)
+        generation++
+      })
+    }, { immediate: true })
 
   return { result, error, pending, more, run }
 }

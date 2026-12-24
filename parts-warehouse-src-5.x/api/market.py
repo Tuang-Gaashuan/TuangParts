@@ -1,10 +1,9 @@
 """桌面本机优惠、领料建议与 Codex 连接。此蓝图不在公网好友服务注册。"""
 from pathlib import Path
 import os
-import subprocess
 from flask import Blueprint, g, request
 from api import ctx, body, ok, fail
-from warehouse import assistant_data, cart_snapshot, checkout, codex_link, deals, estimate, studio, transaction, settings
+from warehouse import assistant_data, cart_snapshot, checkout, codex_link, coupon_wallet, deals, estimate, studio, transaction, settings
 
 bp = Blueprint("market", __name__)
 
@@ -75,7 +74,7 @@ def preview():
             aux=workspace.read(c.data_dir)
             if aux.get("cart_version",0)!=b.get("version"):
                 raise ValueError("采购清单已变化，请重新读取")
-            cart=aux.get("cart",[])
+            cart=workspace.cart_rows(aux)
             if not cart:
                 raise ValueError("请先将需要的器件加入采购清单")
     snap=deals.snapshot(c.data_dir)
@@ -86,6 +85,35 @@ def preview():
                               any(x["actual"]!=x["requested"] for x in q["lines"])):
         raise ValueError("批次编码、数量或历史库存无法逐行核实，请回工作台重新核对")
     return ok(quote=q,fetchedAt=snap["fetchedAt"])
+
+
+@bp.post("/api/market/batch")
+@bp.post("/api/market/batch/export")
+def priced_batch():
+    from warehouse import priced_batch
+    return ok(**priced_batch.run(ctx().data_dir, lambda: studio.home(ctx()), body(),
+                                 export=request.path.endswith("/export")))
+
+
+@bp.post("/api/market/batch/export-excluded")
+def export_excluded_batch():
+    from warehouse import priced_batch
+    return ok(**priced_batch.run(ctx().data_dir, lambda: studio.home(ctx()), body(), export_excluded=True))
+
+
+@bp.post("/api/market/sheets")
+@bp.post("/api/market/sheets/export")
+def review_sheets():
+    """按原文件分表复核。只在明确导出时保存所选批次的两列数量表。"""
+    from warehouse import purchase_sheet, sheet_batch
+    files = request.files.getlist("file")
+    if len(files) != 1 or not files[0].filename:
+        raise ValueError("请选择一份采购明细 CSV 或 XLSX")
+    f = files[0]
+    if any(len(values) != 1 for _, values in request.form.lists()):
+        raise ValueError("每次只能核对一套用券选择")
+    return ok(**sheet_batch.run(ctx().data_dir, f.read(purchase_sheet.MAX_BYTES + 1), f.filename,
+                                request.form.to_dict(), export=request.path.endswith("/export")))
 
 
 @bp.post("/api/market/parse")
@@ -114,6 +142,32 @@ def read_cart():
               subtotalCents=snapshot["subtotalCents"])
 
 
+@bp.post("/api/market/wallet")
+def read_wallet():
+    root = ctx().data_dir
+    if request.files:
+        f = request.files.get("file")
+        if not f or not (f.filename or "").lower().endswith((".json",".csv")):
+            raise ValueError("请选择扩展保存的 coupons-v1.json 或券包 CSV")
+        if (f.filename or "").lower().endswith(".csv"):
+            from warehouse import wallet_archive
+            data = wallet_archive.parse(f.read(wallet_archive.MAX_BYTES + 1))
+        else:
+            data = coupon_wallet.parse(f.read(coupon_wallet.MAX_BYTES + 1))
+    elif "text" in body():
+        data = coupon_wallet.pasted(root, body()["text"])
+    elif _desktop():
+        data = coupon_wallet.latest(body().get("after", 0))
+    else:
+        return fail("请选择券面 JSON、券包 CSV 或粘贴单张券面")
+    return ok(**coupon_wallet.preview(root, data))
+
+
+@bp.post("/api/market/wallet/apply")
+def apply_wallet():
+    return ok(count=coupon_wallet.apply(ctx().data_dir, body()))
+
+
 @bp.post("/api/market/desktop")
 def native():
     if not _desktop():
@@ -124,6 +178,39 @@ def native():
     if action == "cart":
         os.startfile(cart_snapshot.CART_URL)
         return ok()
+    if action == "wallet":
+        os.startfile(coupon_wallet.WALLET)
+        return ok()
+    if action in ("wallet-state", "wallet-connect", "wallet-forget", "wallet-automatic", "wallet-auto",
+                  "wallet-progress", "wallet-stop"):
+        from warehouse import mall_window
+        if action == "wallet-progress":
+            return ok(**mall_window.progress(c.data_dir))
+        if action == "wallet-stop":
+            return ok(stopped=mall_window.stop(c.data_dir))
+        if action == "wallet-automatic":
+            mall_window.set_automatic(c.data_dir, b.get("automatic"))
+        elif action == "wallet-forget":
+            mall_window.forget(c.data_dir)
+        if action in ("wallet-state", "wallet-automatic", "wallet-forget"):
+            return ok(remembered=mall_window.remembered(c.data_dir), automatic=mall_window.automatic(c.data_dir))
+        # 登录过程不持有仓库写锁。扫描只生成预览，确认后再校验并写入。
+        result = (mall_window.check(c.data_dir) if action == "wallet-auto" else
+                  mall_window.connect(c.data_dir, b.get("remember", False), b.get("automatic", False)))
+        if result is None:
+            return ok(cancelled=True)
+        if result.get("loginRequired"):
+            return ok(loginRequired=True)
+        scan = result.get("scan")
+        if deals.snapshot(c.data_dir)["stale"]:
+            deals.snapshot(c.data_dir, "force")
+        plan = (dict(empty=True) if result.get("empty") else
+                coupon_wallet.preview(c.data_dir, result.get("snapshot", result)))
+        if scan and not scan.get("partial") and not scan.get("skipped") and not plan.get("unmatched"):
+            missing = coupon_wallet.missing_held(c.data_dir, plan.get("rows", []))
+            if missing:
+                scan = dict(scan, missing=missing)
+        return ok(**plan, scan=scan)
     if action == "cart-extension":
         folder = Path(c.app_dir) / "cart-extension"
         if not (folder / "manifest.json").is_file():
@@ -141,16 +228,14 @@ def native():
             return ok()
         message=str(b.get("message") or "")[:155]
         return ok(delivered=bool(message and deals.prefs(c.data_dir)["desktop"] and deliver(message)))
-    if action=="studio":
+    if action in ("studio", "studio-window"):
         base=studio.home(c)
-        try:
-            res=subprocess.run([str(base/"runtime/node.exe"),str(base/"launcher.mjs"),"--no-browser"],cwd=base,
-                               creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),
-                               capture_output=True,timeout=35)
-        except (OSError,subprocess.SubprocessError):
-            return fail("PartsStudio 启动超时或程序不可用")
-        if res.returncode:
-            return fail("请检查 PartsStudio 安装目录以及工作台端口是否已被使用")
+        if action == "studio-window":
+            if studio.release_info(base)["kind"] != "desktop" or not (base/"PartsStudio.exe").is_file():
+                return fail("请从便携版原目录打开工作台")
+            os.startfile(str(base/"PartsStudio.exe"))
+        else:
+            studio.start(base)
         return ok()
     if g.base_root != c.data_dir or Path(c.data_dir).resolve()!=Path(
             settings.resolve_data_dir(c.app_dir)).resolve():

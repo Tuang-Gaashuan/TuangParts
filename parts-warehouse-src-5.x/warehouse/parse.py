@@ -15,7 +15,7 @@ from io import BytesIO
 import xlrd
 from openpyxl import load_workbook
 
-from warehouse import category_match, llm, withdraw_match
+from warehouse import bom_import, category_match, llm, withdraw_match
 from warehouse.config import CATEGORIES, primary_owner
 from warehouse.tables import UNCAT
 
@@ -350,10 +350,22 @@ def _detect_header_row(rows: list) -> int:
             best_index, best_score = index, score
     return best_index if best_score >= 2 else 0
 
-def _read_excel_rows(file_bytes: bytes, filename: str) -> list:
+def _read_excel_rows(file_bytes: bytes, filename: str, *, bom_info=None) -> list:
     """读取 .xlsx/.xls 为行数据；后缀与实际文件格式不一致时给出可理解的错误。"""
     suffix = os.path.splitext(filename)[1].lower()
     is_zip = file_bytes.startswith(b"PK\x03\x04")
+
+    def best_sheet(candidates):
+        def score(entry):
+            i, _, rows = entry
+            board = bom_import.header(rows)[0] if bom_info is not None else 0
+            return board, _sheet_header_score(rows), -i
+        if not candidates:
+            return []
+        _, title, rows = max(candidates, key=score)
+        if bom_info is not None:
+            bom_info["sheet"] = title
+        return rows
 
     if suffix in (".csv", ".tsv", ".txt") and not is_zip:
         import csv, io
@@ -369,8 +381,8 @@ def _read_excel_rows(file_bytes: bytes, filename: str) -> list:
             for index in range(book.nsheets):
                 sheet = book.sheet_by_index(index)
                 rows = [sheet.row_values(i) for i in range(sheet.nrows)]
-                candidates.append((_sheet_header_score(rows), index, rows))
-            return max(candidates, key=lambda item: (item[0], -item[1]))[2] if candidates else []
+                candidates.append((index, sheet.name, rows))
+            return best_sheet(candidates)
         except xlrd.biffh.XLRDError as e:
             raise ValueError("该文件不是可读取的 Excel 工作簿，请用 Excel/WPS 另存为 .xlsx 后再导入。") from e
 
@@ -384,8 +396,8 @@ def _read_excel_rows(file_bytes: bytes, filename: str) -> list:
         candidates = []
         for index, ws in enumerate(wb.worksheets):
             rows = list(ws.iter_rows(values_only=True))
-            candidates.append((_sheet_header_score(rows), index, rows))
-        return max(candidates, key=lambda item: (item[0], -item[1]))[2] if candidates else []
+            candidates.append((index, ws.title, rows))
+        return best_sheet(candidates)
     finally:
         wb.close()
 
@@ -436,13 +448,18 @@ def parse_columns(data, filename, mapping):
     return {"items":items,"dropped_nc":dropped,"mode":"rules"}
 
 
-def parse_excel(file_bytes: bytes, filename: str, cfg) -> dict:
+def parse_excel(file_bytes: bytes, filename: str, cfg, *, bom=False) -> dict:
     """表头能认出型号/数量列就直接读（不用 AI）；认不出且配了 AI 就分批交给 AI；都不行报错。"""
-    rows = _read_excel_rows(file_bytes, filename)
+    info = {} if bom else None
+    rows = _read_excel_rows(file_bytes, filename, bom_info=info)
     if not rows:
         return {"items": [], "dropped_nc": 0}
     if filename.lower().endswith(".txt") and all(len(r) < 2 for r in rows):
         return {"mode":"rules", **parse_text_rules("\n".join(r[0] for r in rows if r))}
+    if bom:
+        board = bom_import.parse(rows, info.get("sheet", ""))
+        if board is not None:
+            return board
     hi = _detect_header_row(rows)
     header = [str(c).strip() if c is not None else "" for c in rows[hi]]
     data_rows = rows[hi + 1:]

@@ -8,7 +8,9 @@ def _increments(row, part, gap, drop):
     n, step = row["actual"], row["multiple"]
     upper = min(n + 10000, int(part["stock"]), 10_000_000)
     if not row.get("entered"):
-        upper = min(upper, 2 * n)
+        # 小批开关、连接器等常需再加几包才够门槛。扩展部分最多五包、100 件，
+        # 且只在已核价的当前阶梯内试算，不为凑券跨入未知的价格档。
+        upper = min(upper, n + max(n, min(5 * step, 100)))
     if n + step > upper:
         return {}
     # 已核价行按实际行小计还原单价，跨阶梯时只套用历史价格的比例变化。
@@ -26,6 +28,8 @@ def _increments(row, part, gap, drop):
     increments = {}
     for ladder, ceiling in zip(levels, levels[1:] + [upper + 1]):
         first = (max(n + step, ladder) + step - 1) // step * step
+        if not row.get("entered") and ladder > n:
+            ceiling = min(ceiling, 2 * n + 1)
         if first >= ceiling:
             continue
         try:

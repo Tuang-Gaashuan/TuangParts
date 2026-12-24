@@ -13,6 +13,7 @@ import os
 import shutil
 
 DEFAULT_SETTINGS = {
+    "auto_update": True,       # 启动后静默检查正式版，下载和安装均由用户确认
     "studio_dir": "",
     "data_dir": "",            # 空 = 使用程序默认 data/ 目录
     "theme": "light-blue",     # 界面色系

@@ -102,3 +102,4 @@ def clear(data_dir: str) -> str:
     if os.path.exists(path(data_dir)):
         os.remove(path(data_dir))
     return bk
+

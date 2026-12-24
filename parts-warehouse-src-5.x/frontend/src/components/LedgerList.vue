@@ -15,7 +15,7 @@ const time = (t) => String(t || "").replace("T", " ").slice(0, 19);
 const signed = (n) => (n > 0 ? "+" + n : String(n || 0));
 const name = (d) => d.name || d.key?.[0] || d.after?.[0] || d.before?.[0] || "";
 const table = (d) => d.table || d.subcat || "";
-const source = s=>({manual:"手动",text:"文本",excel:"表格",ocr:"标签识别",orders:"淘宝订单",friends:"共享箱",bom:"BOM",pack:"数据包",restore:"取消撤回"})[s]||s;
+const source = s=>({manual:"手动",text:"文本",excel:"表格",ocr:"标签识别",orders:"淘宝订单",friends:"共享箱",bom:"BOM",pack:"数据包",restore:"取消撤回",workflow:"智能配单实收"})[s]||s;
 const moved = d=>d.before&&d.after&&d.before[4]!==d.after[4];
 function impact(r,idx){
   const details=r.details.filter((d,i)=>!d.undone&&(!idx||idx.includes(i)));
@@ -26,6 +26,7 @@ function impact(r,idx){
   if(flags.staples)notes.push("一并还原常备下限");
   if(flags.hold_before)notes.push("恢复项目预留");
   if(flags.receipts||flags.arrivals)notes.push("同步还原收货登记");
+  if(flags.workflowReceipt)notes.push("同步扣回对应待收货单的已收数量，已移除的单据不会重建");
   if(flags.remaining||flags.pending_before)notes.push("同步调整待补领任务");
   if(flags.friendUsed)notes.push("恢复本批好友领用抵扣");
   return notes.length?"\n"+notes.join("，")+"。":"";

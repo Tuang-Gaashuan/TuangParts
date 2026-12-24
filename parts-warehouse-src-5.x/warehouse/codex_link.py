@@ -14,7 +14,7 @@ from warehouse.transaction import replace
 
 _LOCK = threading.RLock()
 PROMPTS = {
-    "buy": "用 tuangparts 的 procurement_brief 查我本机正在用的仓库。按 BOM 缺口、已列采购、可延后补货分开，避免重复。结合 PartsStudio 的起购量、倍数、报价日期和我已领且有效的券，告诉我现在怎么买料。检查额外降价造成的失券、补足差额和运费，只有我提供了商城折后券前小计才按实价核对。公开券另列，没核实的替代料不要自动选，不要下单或修改数据。",
+    "buy": "用 tuangparts 的 procurement_brief 和 workflow_plan 查我本机仓库（会复用 24h 已缓存的实时报价）。常规阻容/分立平替与算券已由本地 0-Token 引擎算好，请你重点帮我分析：被锁死的整盘/缺货/缺码项怎么找替代、哪些券有立创 9 折掉券风险、哪些凑单囤太多不划算。公开试算券不要当成已领，未核实的替代料不要自动选，只读不下单。",
     "stock":"用 tuangparts 的 inventory_summary 和 purchase_needs 盘点本机库存，讲清预留、可用、低库存和缺料。先查现有物料和可申请情况，再建议怎么买。只读，不修改数据。",
     "coupons":"用 tuangparts 的 coupon_opportunities 和 check_checkout 查我的已领券、快过期的券及匹配需求的公开券。按起购量、阶梯价、降价失券和运费门槛比较，增购后确实少花才建议凑单。不要领券、下单或修改任何数据。",
 }

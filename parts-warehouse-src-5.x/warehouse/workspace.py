@@ -15,6 +15,16 @@ def save(root, data):
     replace(Path(root) / STATE, json.dumps(data, ensure_ascii=False, indent=2).encode())
 
 
+def cart_rows(data):
+    """旧版新建时留下的默认空行不算采购需求，保留有来源及手动改量的草稿。"""
+    def placeholder(item):
+        return (isinstance(item, dict) and not item.get("sources") and
+                item.get("qty") in (None, "", 1, "1") and
+                not any(str(item.get(k) or "").strip()
+                        for k in ("name", "brand", "package", "spec", "code", "confirmedModel")))
+    return [row for row in data.get("cart", []) if not placeholder(row)]
+
+
 def staple_slot(sub, key):
     return hashlib.sha256(json.dumps([sub, list(key)], ensure_ascii=False).encode()).hexdigest()
 

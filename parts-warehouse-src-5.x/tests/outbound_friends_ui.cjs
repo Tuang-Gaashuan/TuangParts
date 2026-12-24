@@ -1,0 +1,146 @@
+const assert = require("node:assert/strict")
+const path = require("node:path")
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright")
+
+async function main() {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN })
+  const desktop = { width: 1366, height: 850 }
+  const p = await browser.newPage({ locale: "zh-CN", viewport: desktop })
+  p.setDefaultTimeout(7500)
+  const errors = [], counts = new Map()
+  p.on("pageerror", e => errors.push(e.message))
+  p.on("request", request => {
+    const pathname = new URL(request.url()).pathname
+    counts.set(pathname, (counts.get(pathname) || 0) + 1)
+  })
+  const plans = () => counts.get("/api/boms/plan") || 0
+  const button = (name, root=p) => root.getByRole("button", { name, exact:true })
+  const nav = name => button(name, p.locator(".rail")).click()
+  const tab = name => p.locator(".friends-page .tabbar button").filter({ hasText:name }).click()
+  const dialog = p.getByRole("dialog").last()
+  const field = name => p.getByLabel(name, { exact:true })
+  const settle = () => p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const pauseResponse = async route => {
+    let ready, resume
+    const entered = new Promise(resolve => { ready = resolve })
+    const gate = new Promise(resolve => { resume = resolve })
+    await p.route("**" + route, async r => {
+      const response = await r.fetch()
+      ready()
+      await gate
+      await r.fulfill({ response })
+    }, { times:1 })
+    return { entered, async release() {
+      const done = p.waitForResponse(r => new URL(r.url()).pathname === route)
+      resume()
+      await (await done).finished()
+      await settle()
+    } }
+  }
+  async function responsive(name) {
+    for (const size of [{width:390, height:825}, desktop]) {
+      await p.setViewportSize(size)
+      await p.waitForTimeout(200)
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name + " overflow " + size.width)
+      if (process.env.TP_SCREENSHOTS) await p.screenshot({path:path.join(process.env.TP_SCREENSHOTS, name+"-"+size.width+".png")})
+    }
+  }
+
+  try {
+    await p.route("**/api/market/read", r => r.fulfill({json:{ok:true,relevant:0}}))
+    await p.goto("http://127.0.0.1:" + Number(process.argv[2]))
+    await p.locator(".metrics").waitFor()
+    await p.locator(".account").click()
+    await button("仅本机").click()
+    await p.locator("input[autocomplete=username]").fill("owner")
+    await p.locator("input[type=password]").fill("Test-owner-51")
+    await button("登录").click()
+    await p.locator(".modal").waitFor({state:"hidden"})
+    await nav("核料出库")
+    await field("项目名称").fill("缓存核料测试")
+    await field("物料文本").fill("10k 0603 21个")
+    const parse = await pauseResponse("/api/intake/parse")
+    await button("解析文本").click()
+    await parse.entered
+    await nav("工作台")
+    await parse.release()
+    assert.equal(plans(), 0, "解析回包时核料页已失活，不应发起核料")
+    await nav("核料出库")
+    await p.getByText("缺 1 行 · 4 件", {exact:true}).waitFor()
+    assert.equal(plans(), 1)
+    await button("追加导入").click()
+    await field("物料文本").fill("下一批未提交")
+    await nav("工作台")
+    await nav("核料出库")
+    await settle()
+    assert.equal(plans(), 1, "未变更的缓存核料页不重复读")
+    assert.equal(await field("项目名称").inputValue(), "缓存核料测试")
+    assert.equal(await field("物料文本").inputValue(), "下一批未提交")
+    await responsive("outbound-draft")
+    console.log("PASS deferred parse, unchanged activation 0 reads, retained project and import drafts")
+
+    await nav("好友共享")
+    await tab("好友")
+    const code = p.getByPlaceholder("对方的 12 位好友码")
+    await code.fill("未提交")
+    await tab("共享记录")
+    await field("搜索共享记录").fill("10k")
+    const preview = await pauseResponse("/api/social/direct_preview")
+    await button("核对并共享").click()
+    await preview.entered
+    await nav("工作台")
+    await preview.release()
+    assert.equal(await p.locator(".modal-mask").count(), 0, "失活后迟到的定向共享预览不能打开弹窗")
+    await nav("好友共享")
+    await tab("共享记录")
+    assert.equal(await field("搜索共享记录").inputValue(), "10k")
+    await button("核对并共享").click()
+    await dialog.getByText("核对取料库位").waitFor()
+    await button("取消", dialog).click()
+    await tab("好友")
+    assert.equal(await code.inputValue(), "未提交")
+    await button("设置权限").click()
+    await dialog.getByText("设置好友权限").waitFor()
+    await button("取消", dialog).click()
+    await responsive("friends-contacts")
+    assert.equal(counts.get("/api/social/direct") || 0, 0)
+    console.log("PASS no stale direct-preview dialog or writes, retained contact and loan filters")
+
+    await tab("我的共享箱")
+    await button("从库存转入").click()
+    await dialog.getByPlaceholder("输入型号、规格或库位").fill("10k")
+    await button("查找库存", dialog).click()
+    await dialog.locator(".pick-list button").first().click()
+    await dialog.getByLabel("转入数量").fill("2")
+    await button("确认转入", dialog).click()
+    await button("确认", dialog).click()
+    await button("取回库存").waitFor()
+    assert.equal(plans(), 1, "后台核料页不跟随共享箱转入发请求")
+    await nav("核料出库")
+    await p.getByText("缺 1 行 · 6 件", {exact:true}).waitFor()
+    assert.equal(plans(), 2, "库存变化后激活只读取一次")
+    assert.equal(await field("物料文本").inputValue(), "下一批未提交")
+    const pending = await pauseResponse("/api/boms/plan")
+    await button("重新核料").click()
+    await pending.entered
+    await nav("好友共享")
+    await tab("我的共享箱")
+    await button("取回库存").click()
+    await button("确认", dialog).click()
+    await p.getByText("共享箱为空", {exact:true}).waitFor()
+    await nav("核料出库")
+    await p.getByText("缺 1 行 · 4 件", {exact:true}).waitFor()
+    await pending.release()
+    assert.equal(plans(), 4)
+    assert.equal(await p.locator('[data-caption="缺口"]').innerText(), "4")
+    assert.equal(await field("物料文本").inputValue(), "下一批未提交")
+    assert.equal(counts.get("/api/social/publish"), 1)
+    assert.equal(counts.get("/api/social/withdraw"), 1)
+    assert.deepEqual(errors, [])
+    console.log("PASS publish/withdraw once, changed activation 1 read, stale plan discarded")
+  } catch (e) {
+    console.error(errors, Object.fromEntries(counts), (await p.locator("body").innerText()).slice(-900))
+    throw e
+  } finally { await browser.close() }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

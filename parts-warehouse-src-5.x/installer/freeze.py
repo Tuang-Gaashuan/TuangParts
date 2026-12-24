@@ -10,6 +10,7 @@ models = Path(find_spec("rapidocr").origin).parent / "models"
 if not all((models / m).is_file() for m in wanted):
     raise RuntimeError("请在打包环境中运行 python -c \"from rapidocr import RapidOCR; RapidOCR()\" 准备离线模型")
 datas = [(str(ROOT / "web" / f), "web") for f in ("index.html", "friends.html")]
+datas += [(str(ROOT / "cart-extension" / "wallet.js"), "cart-extension")]
 datas += [(str(ROOT / "LICENSE-4.0.2"), "licenses")]
 for mod in ("rapidocr", "webview"):
     datas.extend(collect_data_files(mod))
@@ -45,5 +46,5 @@ else:
     # 浏览器加载的是独立的未压缩扩展，路径与桌面端「打开扩展目录」一致。
     extension = path / "cart-extension"
     extension.mkdir(exist_ok=True)
-    for name in ("manifest.json", "popup.html", "popup.css", "popup.js", "reader.js"):
+    for name in ("manifest.json", "popup.html", "popup.css", "popup.js", "reader.js", "wallet.js"):
         shutil.copyfile(ROOT / "cart-extension" / name, extension / name)

@@ -1,0 +1,101 @@
+/* 弹窗、选择列表和全局反馈 */
+.modal h3 .ic { color: var(--accent); }
+.modal .hint code {
+  padding: 2px 6px; border-radius: var(--r-xs); background: var(--surface-3); color: var(--accent);
+  font-family: var(--font-mono); font-size: var(--fs-xs);
+}
+.modal-mask {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: #0e1c3950; z-index: 90; padding: 14px;
+}
+.modal {
+  color: var(--text); border: var(--bd); background: var(--surface); border-radius: 14px;
+  padding: 24px; width: min(450px,94vw); max-width: 96vw; max-height: 92vh; overflow: auto;
+  box-shadow: var(--shadow-2);
+}
+.modal h3 { margin: 0 0 var(--s2); font-weight: 600; font-size: calc(18px * var(--scale)); }
+.modal .hint { margin-bottom: var(--s4); color: var(--text-2); line-height: 1.65; }
+.modal textarea { min-height: 88px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); margin-top: var(--s5); }
+.modal .input-field select, .modal .input-field input[type="text"], .modal .input-field input[type="password"], .modal .input-field input[type="number"] {
+  width: 100%;
+}
+.modal-lg {
+  display: flex; flex-direction: column; height: min(660px, 86vh);
+}
+.toast {
+  position: fixed; left: 50%; bottom: 28px; padding: 10px 16px; transform: translate(-50%, 12px);
+  opacity: 0; pointer-events: none; line-height: 1.45; z-index: 300 !important;
+  max-width: min(92vw,700px); overflow-wrap: anywhere; white-space: normal;
+}
+.toast.show { transform: translate(-50%, 0); opacity: 1; }
+@media (max-width: 760px) {
+  .modal-lg { height: 88vh; }
+}
+.confirm-text { white-space: pre-line; margin-bottom: var(--s4); }
+.quick>button, .pick-list>button { display: flex; width: 100%; align-items: center; gap: 13px; padding: 14px 21px; text-align: left; }
+.quick>button:hover, .pick-list>button:hover, .pick-list>button.active { background: var(--surface-2); }
+.quick>button+button, .pick-list>button+button { border-top: var(--separator); }
+.quick>button:last-child { padding-bottom: 19px; }
+.quick button span:nth-child(2), .pick-list button>span:first-child { flex: 1; min-width: 0; }
+.quick>button>.ic { color: var(--text-3); --ic: 16px; }
+.quick b, .pick-list b {
+  font-size: var(--fs-sm); display: block; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-weight: 600;
+}
+.modal:focus { outline: 0; }
+.modal.modal-lg { width: min(940px,94vw); }
+.modal-mask+.modal-mask { z-index: 100; }
+.modal p, .confirm-text { overflow-wrap: anywhere; }
+.toast.toast-error { background: var(--danger); color: var(--surface); border-color: transparent; }
+.pick-list { max-height: 47vh; overflow: auto; }
+.pick-list button { padding: 13px 15px; border-radius: 6px; }
+.pick-list button.active { background: var(--accent-soft); color: var(--ink); }
+.pick-list button>span:last-child { text-align: right; font-size: var(--fs-sm); }
+@media (max-width:640px) {
+  .modal, .modal.modal-lg { padding: 17px; width: 95vw; }
+  .pick-list button { flex-wrap: wrap; }
+  .pick-list button>span:first-child { flex-basis: 130px; }
+  .pick-list button>span:last-child { text-align: left; }
+}
+.modal .line { padding-inline: 10px; }
+.review-list { margin: 15px 0; border: var(--separator); border-radius: 9px; }
+.review-list .line { flex-wrap: wrap; }
+.review-list .spacer { min-width: min(220px,100%); }
+.review-list .spacer b { white-space: normal; overflow-wrap: anywhere; }
+.review-list small { overflow-wrap: anywhere; }
+.modal.modal-lg:not(:has(.settings-head, .preferences)) { height: auto; max-height: 90vh; overflow-y: auto; }
+.modal-lg>.pick-list { flex: 1 1 auto; min-height: 65px; }
+.modal-lg>.pick-list:empty { display: none; }
+.modal-lg .review-list .line { padding: 14px 16px; }
+.review-list .line+.line { border-top: var(--separator); }
+.modal .pick-list b { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width:620px) {
+  .modal .pick-list button { gap: 6px; }
+  .modal .pick-list button>span:first-child { flex: 1 1 100%; }
+  .modal .pick-list button>span:last-child { flex: 1 1 100%; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .modal .pick-list button>span:last-child small { margin-top: 0; }
+}
+body[data-theme=dark] #app::after { background: #03060c80; }
+body[data-theme=dark] > .modal-mask ~ .modal-mask { background: #03060c60; }
+.modal > .mode-seg + .input-field { margin-top: 14px; }
+.modal > .input-field:has(+p[role=status]) { margin-bottom: 7px; }
+.modal > .input-field + p[role=status] { font-size: var(--fs-sm); }
+.modal label.inline:has(input[type=radio]) { gap: 8px; padding: 6px 0; font-size: var(--fs-sm); }
+.modal-mask .modal:not(.modal-lg) { padding: 24px; }
+.modal-mask .modal:not(.modal-lg) > h3:first-child { margin-bottom: 14px; }
+.modal:has(> .confirm-text) { width: min(430px,100%); }
+.modal .confirm-text { margin: 0; line-height: 1.75; font-size: var(--fs-base); }
+.modal .modal-actions { gap: 8px; margin-top: 20px; }
+.modal .modal-actions button.btn { min-width: 70px; }
+#app .toast {
+  border: var(--bd); font-family: var(--font-ui); font-size: var(--fs-sm); box-shadow: var(--shadow-2);
+  border-radius: 9px;
+}
+#app .toast:not(.toast-error) { color: var(--text); background: var(--surface); }
+#app .toast.toast-error { border-color: transparent; }
+@media (max-width:675px) {
+  body > .modal-mask { padding: 8px; }
+  .modal-mask .modal:not(.modal-lg) { padding: 18px; max-height: calc(100dvh - 20px); }
+  .modal .btn, .modal .iconbtn { min-height: 36px; }
+}

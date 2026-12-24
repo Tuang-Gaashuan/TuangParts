@@ -11,6 +11,7 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 sys.path.insert(0,str(ROOT))
 from warehouse.app_version import VERSION
+from warehouse.updater import _check_setup
 
 def main():
     parser=argparse.ArgumentParser()
@@ -23,6 +24,12 @@ def main():
     if not iscc:
         raise SystemExit("未找到 Inno Setup 6，请用 ISCC 指定编译器位置")
     dist=args.dist.resolve()
+    # 查料入口有独立的协议版本。其余三个程序的 Windows 数字版本应与发布版本一致。
+    for name in ("TuangParts.exe","启动好友服务.exe","TuangParts-MCP-Worker.exe"):
+        try:
+            _check_setup(dist/name,VERSION)
+        except ValueError as exc:
+            raise SystemExit(f"{name} 的数字版本应为 {VERSION}.0，请检查 installer/version.txt 并重新构建") from exc
     with tempfile.TemporaryDirectory(prefix="setup-",dir=HERE) as tmp:
         stage=Path(tmp)
         for f in ["TuangParts.exe","启动好友服务.exe","TuangParts-MCP.exe","TuangParts-MCP-Worker.exe"]:
@@ -37,7 +44,7 @@ def main():
             (stage/"friends-site.txt").write_text(site+"\n",encoding="utf8")
         extension = stage / "cart-extension"
         extension.mkdir()
-        for name in ("manifest.json", "popup.html", "popup.css", "popup.js", "reader.js"):
+        for name in ("manifest.json", "popup.html", "popup.css", "popup.js", "reader.js", "wallet.js"):
             src = dist / "cart-extension" / name
             if not src.is_file() or src.read_bytes() != (ROOT / "cart-extension" / name).read_bytes():
                 raise SystemExit(f"购物车扩展缺失或与源码不一致，请重新构建目录版：{name}")
@@ -59,6 +66,7 @@ def main():
             flags = ["/DUpgradeTest", f"/O{output.parent}", "/Fupgrade-qa"]
         subprocess.run([str(iscc),"/Q",*flags,f"/DVERSION={VERSION}",f"/DStage={stage}",str(HERE/"TuangParts.iss")],
                        cwd=HERE,check=True)
+    _check_setup(output,VERSION)
     print("安装包",output)
 
 if __name__=="__main__":

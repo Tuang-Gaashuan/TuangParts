@@ -11,13 +11,13 @@ from server import create_app
 from test_api import Api
 from test_workflows import add
 from test_market import coupon
-from warehouse import deals, studio
+from warehouse import deals, studio, workspace
 
 
 def main():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TempData() as root, patch.object(deals, "fetch", side_effect=AssertionError("禁止联网")) as fetch, \
-            patch.object(studio, "home", return_value=None):
+            patch.object(studio, "home", side_effect=ValueError("未连接工作台")):
         os.environ.update(LOCALAPPDATA=root, CODEX_HOME=root, PARTS_STUDIO_HOME="")
         api = Api(root)
         for name, qty, loc, brand in [("4.7kΩ", 6, "A-01", "风华高科"), ("10kΩ", 3, "A-02", "厚声"),
@@ -31,7 +31,10 @@ def main():
             subprocess.run(["node", str(Path(__file__).with_suffix(".cjs").resolve()), str(server.server_port)],
                            cwd=ROOT, check=True, timeout=95)
             fetch.assert_not_called()
-            assert api.must(api.get("/api/dashboard"))["stats"]["qty"] == 31
+            dashboard = api.must(api.get("/api/dashboard"))
+            assert dashboard["stats"]["qty"] == 31 and dashboard["low_count"] == 2
+            [entry] = workspace.read(root)["cart"]
+            assert entry["qty"] == 7 and entry["sources"][0]["kind"] == "low"
         finally:
             server.shutdown()
             server.server_close()

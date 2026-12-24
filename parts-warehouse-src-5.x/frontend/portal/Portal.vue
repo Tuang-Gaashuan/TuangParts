@@ -2,7 +2,7 @@
 import {computed,ref,reactive,watch,onMounted,onUnmounted} from 'vue'
 import ShareForm from '../src/components/ShareForm.vue'
 import PickupFeed from '../src/components/PickupFeed.vue'
-import CloudStock from '../src/components/CloudStock.vue'
+import CloudStock from '../src/components/CloudStock.vue' 
 import {shareStates as states,finished as ended,modeName,shareActions,shareMessage,availableActions,needsAttention,grantNames as levels} from '../src/shareTerms.js'
 import Chip from '../src/components/Chip.vue'
 import {partFilter} from '../src/partSearch.js'

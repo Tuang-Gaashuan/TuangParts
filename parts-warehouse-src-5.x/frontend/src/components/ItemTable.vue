@@ -2,6 +2,7 @@
 // 元件表：每个改动立即提交一次（一条账本），按元件 key 定位，不用行号。
 import { computed, nextTick, onActivated, ref, watch } from "vue";
 import { get, post } from "../api.js";
+import { useActiveLoad } from "../composables/useActiveLoad.js";
 import { state, toast, ask, changed } from "../state.js";
 import { available, pieces, shareStock } from "./stock.js";
 import Refill from "./Refill.vue";
@@ -46,12 +47,21 @@ function order(k){
  direction.value=sort.value===k?-direction.value:1;
  sort.value=k;
 }
-function focusRow(){
- if(!state.targetKey||state.page!=="browse")return;
- filter.value="";
- nextTick(()=>document.querySelector(".focus-row")?.scrollIntoView({behavior:"instant",block:"center"}));
+let focusedJump = -1
+function focusRow() {
+  if (!data.value || state.page !== "browse" || !state.targetKey || focusedJump === state.itemJump) return
+  const jump = state.itemJump
+  filter.value = ""
+  nextTick(() => {
+    if (state.page !== "browse" || jump !== state.itemJump || focusedJump === jump) return
+    const row = document.querySelector(".focus-row")
+    if (!row) return
+    focusedJump = jump
+    row.scrollIntoView({behavior:"instant",block:"center"})
+  })
 }
-watch(()=>state.targetKey,focusRow);onActivated(focusRow);
+watch(() => state.itemJump, focusRow)
+onActivated(focusRow)
 watch(filter,()=>selected.value=new Set());
 const fields = computed(() => data.value?.fields || []);
 const hasDup = computed(() => data.value?.items.some((it) => it.dup));
@@ -60,13 +70,11 @@ const allChecked = computed(() => sorted.value.length && sorted.value.every((it)
 const chosen = () => data.value.items.filter((it) => selected.value.has(id(it)));
 
 // 每张表独立挂载。同一张表连续刷新时，只接受最后一次请求。
-watch([() => props.sub, () => state.dataVersion, retry], async ([sub], _, onCleanup) => {
-  let current = true;
+useActiveLoad([() => props.sub, () => state.dataVersion, retry], async ([sub], _, current) => {
   refetching.value=true;
-  onCleanup(() => { current = false; });
   try {
     const result = await get("/api/table", { sub }, { quiet: true });
-    if (!current) return;
+    if (!current()) return;
     if (result.sub !== sub) throw new Error("分类已改变，请重新读取");
     data.value = result;
     loadError.value = "";
@@ -74,9 +82,10 @@ watch([() => props.sub, () => state.dataVersion, retry], async ([sub], _, onClea
     selected.value = new Set([...selected.value].filter(k => keep.has(k)));
     focusRow();
   } catch (e) {
-    if (current) loadError.value = e.message || "暂时无法读取库存";
-  } finally {if(current)refetching.value=false}
-}, { immediate: true });
+    if (current()) loadError.value = e.message || "暂时无法读取库存";
+    return false;
+  } finally {if(current())refetching.value=false}
+});
 
 // 一次写操作：成功后刷新所有页面；失败的提示 api.js 已弹出
 async function run(path, body, done) {

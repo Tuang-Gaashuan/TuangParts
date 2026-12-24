@@ -1,8 +1,23 @@
 :root { color-scheme: light dark; font: 14px/1.6 "Microsoft YaHei UI", sans-serif }
-body { width: 284px; margin: 18px; color: light-dark(#142030,#eff4fe) }
+body { width: 292px; margin: 18px; color: light-dark(#142030,#eff4fe) }
 header { display: flex; justify-content: space-between; font-weight: 700 }
 header span, small { font-weight: normal; color: light-dark(#536478,#a7b7cc) }
 main { border-block: 1px solid #8395a850; margin: 12px 0; padding: 14px 0 }
 strong { font-size: 19px; color: light-dark(#04685c,#72dfcc); font-variant-numeric: tabular-nums }
 strong.error { color: light-dark(#a13e18,#feaf79) }
 p { margin: 6px 0 0; overflow-wrap: anywhere }
+p.meta { font-size: 13px; font-weight: 600; color: light-dark(#1f3145,#d5e3f5); font-variant-numeric: tabular-nums }
+p.muted { font-size: 12px; color: light-dark(#5c6e82,#9db0c7) }
+.actions { display: flex; flex-direction: column; gap: 6px; margin-top: 12px }
+.actions[hidden] { display: none }
+button {
+  width: 100%; padding: 7px 10px; border-radius: 6px; border: 1px solid transparent;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  background: light-dark(#04685c,#2ca595); color: #fff
+}
+button:hover:not(:disabled) { filter: brightness(1.06) }
+button:disabled { opacity: 0.6; cursor: wait }
+button.ghost {
+  background: transparent; color: light-dark(#536478,#b6c6da);
+  border-color: light-dark(#8395a870,#8395a860); font-weight: 500
+}

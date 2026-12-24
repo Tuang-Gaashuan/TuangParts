@@ -6,7 +6,10 @@ import { ask, toast } from "../state.js";
 import { post, upload } from "../api.js";
 
 const emit = defineEmits(["parsed"]);
-const props = defineProps({ placeholder: { type: String, default: "每行一个元件，如：10k 0603 100个" } });
+const props = defineProps({
+  placeholder: { type: String, default: "每行一个元件，如：10k 0603 100个" },
+  bom: Boolean
+});
 const text = ref("");
 const mode = ref("rules");
 const busy = ref(false);
@@ -31,7 +34,7 @@ const parseText = () => run(() => post("/api/intake/parse", { source: "text", te
 function parseFile(e) {
   const f = e.target.files[0];
   e.target.value = "";
-  if (f) run(() => upload("/api/intake/parse", { file: f }, {mode:mode.value}), "excel");
+  if (f) run(() => upload("/api/intake/parse", { file: f }, {mode:mode.value, purpose:props.bom?"bom":"intake"}), "excel");
 }
 const mapInput=ref(),mapping=ref(null);
 const fields=[["name","型号 / 名称 *"],["qty","数量 *"],["package","封装"],["brand","品牌"],["spec","规格参数"],["code","立创 C 编码"],["refs","位号"],["location","库位"],["note","备注"],["sub","子分类"]];

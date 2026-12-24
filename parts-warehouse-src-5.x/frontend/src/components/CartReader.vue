@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue"
 import { DESKTOP, post } from "../api.js"
 import { money, native } from "../market.js"
 
@@ -10,13 +10,17 @@ const picker = ref(null)
 const time = computed(() => new Date(props.capturedAt).toLocaleTimeString("zh-CN", { hour12: false }))
 const expired = ref(false)
 let timer, expiry, pending = 0, since = Date.now()
-watch(() => props.capturedAt, t => {
+let active = false
+function checkAge(t) {
   clearTimeout(expiry)
   expired.value = false
-  if (!t) return
+  if (!active || !t) return
   since = Math.max(since, t)
-  expiry = setTimeout(() => { expired.value = true }, Math.max(0, t + 600000 - Date.now()))
-}, { immediate: true })
+  const remaining = t + 600000 - Date.now()
+  if (remaining <= 0) expired.value = true
+  else expiry = setTimeout(() => { expired.value = true }, remaining)
+}
+watch(() => props.capturedAt, checkAge)
 
 // 仅核价窗口打开时，在切回桌面后查看新文件。保留手填金额和上次的核价结果。
 function cancelRead() {
@@ -25,7 +29,7 @@ function cancelRead() {
 }
 function onReturn() {
   cancelRead()
-  if (!DESKTOP || document.hidden || !props.automatic || props.busy) return
+  if (!active || !DESKTOP || document.hidden || !props.automatic || props.busy) return
   const token = pending
   const read = async retry => {
     if (token !== pending || document.hidden || !props.automatic || props.busy) return
@@ -39,17 +43,25 @@ function onReturn() {
   timer = setTimeout(() => read(true), 400)
 }
 watch(() => [props.automatic, props.busy], cancelRead)
-onMounted(() => {
+function resume() {
+  if (active) return
+  active = true
+  checkAge(props.capturedAt)
   if (!DESKTOP) return
   window.addEventListener("focus", onReturn)
   document.addEventListener("visibilitychange", onReturn)
-})
-onBeforeUnmount(() => {
+}
+function pause() {
+  active = false
   cancelRead()
   clearTimeout(expiry)
   window.removeEventListener("focus", onReturn)
   document.removeEventListener("visibilitychange", onReturn)
-})
+}
+onMounted(resume)
+onActivated(resume)
+onDeactivated(pause)
+onBeforeUnmount(pause)
 
 function openCart() {
   if (DESKTOP) native("cart").catch(() => {})

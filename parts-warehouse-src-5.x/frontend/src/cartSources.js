@@ -33,7 +33,10 @@ export function resizeSources(it) {
 }
 
 export function previewCart(cart,rows,label) {
-  const items = JSON.parse(JSON.stringify(cart))
+  // 旧清单中的空白编辑行不参与项目合并。用户已改量、输入过信息或关联过来源的草稿仍保留。
+  const items = JSON.parse(JSON.stringify(cart)).filter(it=>it.sources?.length ||
+    ![1,"1","",null,undefined].includes(it.qty) ||
+    [it.code,it.name,it.brand,it.package,it.spec,it.confirmedModel].some(v=>norm(v)))
   const byMaterial = new Map(), bySource = new Map()
   let added=0, removed=0, updated=0, replaced=0
   for (const it of items) {

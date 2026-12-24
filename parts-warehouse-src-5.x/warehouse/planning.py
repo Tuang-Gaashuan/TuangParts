@@ -2,6 +2,7 @@
 import hashlib
 import uuid
 import json
+from collections import Counter
 from warehouse import withdraw_match, workspace, bom_lists, project_credit
 from warehouse.inventory import Op, OpError
 from warehouse.util import units, now
@@ -30,7 +31,8 @@ def _split(rows, count):
     left = [n-c for n,c in zip(need,covered)]
     order = sorted(range(len(rows)), key=lambda i: (len(rows[i]["eligible"]), i))
     options = [{_slot(c): c for c in r["eligible"]} for r in rows]
-    free = {k:int(c["qty"]) for opts in options for k,c in opts.items()}
+    backups = [{_slot(c): c for c in r.get("supplements", [])} for r in rows]
+    free = {k:int(c["qty"]) for opts in options + backups for k,c in opts.items()}
     owners = {k:{} for k in free}
 
     def allocate(k, i, n):
@@ -76,7 +78,7 @@ def _split(rows, count):
     for i in order:
         for pick in rows[i].get("preferred",[]):
             k = _slot(pick)
-            if k in options[i]:
+            if k in options[i] or k in backups[i]:
                 allocate(k,i,min(left[i],free[k],pick["qty"]))
     for i in order:
         for k in options[i]:
@@ -86,6 +88,13 @@ def _split(rows, count):
                 allocate(k,i,min(free[k],left[i]))
         while left[i] and augment(i):
             pass
+    # 先按原料完成整单分配，再开放逐行确认过的替代库位。两轮共用容量与预留。
+    if any(backups):
+        for opts, extra in zip(options, backups):
+            opts.update(extra)
+        for i in order:
+            while left[i] and augment(i):
+                pass
     result=[]
     for i, opts in enumerate(options):
         picks=[dict(sub=c["subcat"],key=c["key"],qty=owners[k][i],location=c["location"],name=c["name"])
@@ -93,6 +102,28 @@ def _split(rows, count):
         result.append(dict(need=need[i], friendQty=covered[i], missing=left[i],
                            allocated=need[i]-covered[i]-left[i], picks=picks))
     return result
+
+
+def _approved_supplements(match, choice):
+    """用户确认的子分类和完整库存身份必须仍与实时核对的候选一致。"""
+    approved = []
+    extras = choice.get("supplements") or []
+    if not extras or choice.get("none") or match["review"]:
+        return approved
+    if not isinstance(extras, list):
+        raise OpError("请重新确认替代料")
+    by_slot = {_slot(c): c for c in match["candidates"] if c["basis"]}
+    for saved in extras:
+        if (not isinstance(saved,dict) or not isinstance(saved.get("key"),list)
+                or not all(isinstance(x,str) for x in saved["key"])
+                or not isinstance(saved.get("subcat"),str) or saved.get("approved") is not True
+                or _slot(saved) not in by_slot):
+            match.update(review=True, reviewReason="有替代料已变化或未经确认，请重新核对")
+            continue
+        c = by_slot.pop(_slot(saved))
+        if c not in match["eligible"]:
+            approved.append(c)
+    return approved
 
 
 def _pending(data, b):
@@ -160,6 +191,7 @@ def plan(root, b, *, saved=None, data=None):
         else:
             eligible = [c for c in m["candidates"] if c["match_type"]=="exact"]
         m["eligible"] = eligible
+        m["supplements"] = _approved_supplements(m, choice)
     batch = project_credit.batch_id(data,b)
     indices = (pending or {}).get("rootIndices",list(range(len(rows))))
     project = (pending or {}).get("projectId",pid)
@@ -178,12 +210,29 @@ def plan(root, b, *, saved=None, data=None):
             m["preferred"] = a["picks"]
         allocations = _split(matches,copies)
     lines = []
+    used = Counter()
+    for allocation in allocations:
+        for pick in allocation["picks"]:
+            used[_slot(pick)] += pick["qty"]
     for m, a in zip(matches, allocations):
         m.pop("eligible")
         m.pop("preferred",None)
+        approved = {_slot(c): c for c in m.pop("supplements")}
+        here = {_slot(p): p["qty"] for p in a["picks"]}
+        m["substituted"] = sum(here.get(slot,0) for slot in approved)
+        m["confirmed"] = [dict(c, available=int(c["qty"])-used[k]+here.get(k,0))
+                          for k,c in approved.items()]
+        m["alternatives"] = []
         m.update(a)
         if m["missing"]:
             m["supplierCode"] = withdraw_match.item_code(m["item"])
+            for c in m["candidates"]:
+                if not c["basis"] or _slot(c) in approved:
+                    continue
+                available = int(c["qty"]) - used[_slot(c)]
+                if available > 0:
+                    m["alternatives"].append(dict(c, available=available))
+            m["alternatives"].sort(key=lambda c: -c["available"])
         lines.extend(a["picks"])
     ref = b.get("remaining") or ""
     digest = hashlib.sha256(json.dumps([pid,batch,ref,indices,copies,rows,allocations],

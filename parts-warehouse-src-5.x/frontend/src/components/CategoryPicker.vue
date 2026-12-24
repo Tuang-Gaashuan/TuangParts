@@ -3,7 +3,7 @@ import {computed,nextTick,ref,watch,onBeforeUnmount} from "vue"
 import {get,post} from "../api.js"
 import {state,uiGet,uiSet} from "../state.js"
 import Modal from "./Modal.vue"
-const props=defineProps({withUncat:Boolean,placeholder:{type:String,default:"选择子分类…"},item:Object})
+const props=defineProps({withUncat:Boolean,disabled:Boolean,placeholder:{type:String,default:"选择子分类…"},item:Object})
 const model=defineModel({type:String,default:""})
 const open=ref(false),options=ref([]),q=ref(""),group=ref(""),index=ref(0),search=ref(),list=ref(),busy=ref(false)
 const hints=ref([]),remote=ref([]),last=ref([]),limit=ref(50)
@@ -88,28 +88,26 @@ function submit(ev){
 onBeforeUnmount(()=>clearTimeout(timer))
 </script>
 <template>
-<button class="smart-pick" type="button" :class="{missing:!model||model==='未分类'}" aria-haspopup="dialog" :title="model||placeholder" @click="show">
+<button class="smart-pick" type="button" :disabled="disabled" :class="{missing:!model||model==='未分类'}" aria-haspopup="dialog" :title="model||placeholder" @click="show">
  <span>{{model&&model!=="未分类"?model:model==="未分类"?"未分类 · 点击匹配":placeholder}}</span><svg class="ic"><use href="#i-chevron-down"/></svg>
 </button>
-<Teleport to="body">
- <Modal v-if="open" @close="open=false">
-  <div class="chooser-head"><h3>选择分类</h3><button class="iconbtn" type="button" aria-label="关闭分类选择" @click="open=false"><svg class="ic"><use href="#i-x"/></svg></button></div>
-  <p class="hint" v-if="item?.name">{{item.name}} · {{item.package||item.brand||"本机建议"}}</p>
-  <div class="chooser-tools">
-   <input ref="search" v-model="q" type="search" role="combobox" aria-expanded="true" aria-controls="tp-cat-options" :aria-activedescendant="'tp-cat-'+index" aria-label="搜索分类或型号" placeholder="输入型号、俗称或分类，如 TXU0202、红轴" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="submit">
-   <select v-model="group" aria-label="限定大类"><option value="">全部大类</option><option v-for="g in groups" :key="g">{{g}}</option></select>
-  </div>
-  <div class="chooser-caption"><span>{{q||group?'找到 '+sorted.length+' 个分类':'推荐和常用优先'}}</span><span>↑ ↓ 选择　回车确认</span></div>
-  <div class="chooser-options" role="listbox" id="tp-cat-options" ref="list" @scroll="expand">
-   <button v-for="(o,i) in sorted.slice(0,limit)" type="button" role="option" tabindex="-1" :id="'tp-cat-'+i" :key="o.sub" :aria-selected="i===index" @click="choose(o.sub)">
-    <span><b>{{o.sub}}</b><small>{{o.group}}</small></span>
-    <small v-if="o.why" :class="{positive:o.score>=500}">{{o.why}}</small>
-    <svg v-if="o.sub===model" class="ic"><use href="#i-check"/></svg>
-   </button>
-   <div v-if="failure" role="alert" class="notice bad">{{failure}} <button type="button" class="link" @click="show">重试</button></div>
-   <p class="hint" v-else-if="!sorted.length">{{busy?'正在获取分类…':'未找到匹配项，试试搜索宽泛些的分类，如“连接器”。'}}</p>
-  </div>
-  <div class="modal-actions"><button class="link" v-if="withUncat" type="button" @click="choose('未分类')">先留在未分类</button><span class="spacer"></span><button class="btn" type="button" @click="open=false">取消</button></div>
- </Modal>
-</Teleport>
+<Modal v-if="open" @close="open=false">
+ <div class="chooser-head"><h3>选择分类</h3><button class="iconbtn" type="button" aria-label="关闭分类选择" @click="open=false"><svg class="ic"><use href="#i-x"/></svg></button></div>
+ <p class="hint" v-if="item?.name" :title="[item.name,item.package||item.brand].filter(Boolean).join(' · ')">{{item.name}} · {{item.package||item.brand||"本机建议"}}</p>
+ <div class="chooser-tools">
+  <input ref="search" v-model="q" type="search" role="combobox" aria-expanded="true" aria-controls="tp-cat-options" :aria-activedescendant="'tp-cat-'+index" aria-label="搜索分类或型号" placeholder="型号或分类" title="支持型号、俗称或分类，如 TXU0202、红轴" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="submit">
+  <select v-model="group" aria-label="限定大类"><option value="">全部大类</option><option v-for="g in groups" :key="g">{{g}}</option></select>
+ </div>
+ <div class="chooser-caption"><span>{{q||group?'找到 '+sorted.length+' 个分类':'推荐和常用优先'}}</span><span>↑ ↓ 选择　回车确认</span></div>
+ <div class="chooser-options" role="listbox" id="tp-cat-options" ref="list" @scroll="expand">
+  <button v-for="(o,i) in sorted.slice(0,limit)" type="button" role="option" tabindex="-1" :id="'tp-cat-'+i" :key="o.sub" :aria-selected="i===index" @click="choose(o.sub)">
+   <span><b>{{o.sub}}</b><small>{{o.group}}</small></span>
+   <small v-if="o.why" :class="{positive:o.score>=500}">{{o.why}}</small>
+   <svg v-if="o.sub===model" class="ic"><use href="#i-check"/></svg>
+  </button>
+  <div v-if="failure" role="alert" class="notice bad">{{failure}} <button type="button" class="link" @click="show">重试</button></div>
+  <p class="hint" v-else-if="!sorted.length">{{busy?'正在获取分类…':'未找到匹配项，试试搜索宽泛些的分类，如“连接器”。'}}</p>
+ </div>
+ <div class="modal-actions"><button class="link" v-if="withUncat" type="button" @click="choose('未分类')">先留在未分类</button><span class="spacer"></span><button class="btn" type="button" @click="open=false">取消</button></div>
+</Modal>
 </template>

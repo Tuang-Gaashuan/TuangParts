@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -13,10 +14,14 @@ if ROOT not in sys.path:
 class TempData:
     def __enter__(self):
         self.dir = tempfile.mkdtemp(prefix="tp-test-")
-        os.environ["TUANGPARTS_DATA_DIR"] = self.dir
+        # 只隔离库存仍会从注册表发现本机 PartsStudio，进入采购页就会启动服务。
+        # 空值禁用系统探测。仅专用的安装版冒烟测试显式选择真实程序和临时项目库。
+        self.env = patch.dict(os.environ, TUANGPARTS_DATA_DIR=self.dir, PARTS_STUDIO_HOME="")
+        self.env.start()
         return self.dir
 
     def __exit__(self, *exc):
+        self.env.stop()
         shutil.rmtree(self.dir, ignore_errors=True)
         return False
 

@@ -1,43 +1,28 @@
 <script setup>
 import {onMounted,onBeforeUnmount,ref,watch,computed,nextTick} from "vue";
-import "./styles/app-motion.css";
-import {state,go,uiGet,uiSet,answer,needLogin,inventory,toast,setProfile} from "./state.js";
-import {get,DESKTOP} from "./api.js";
-import {social,loadCart,flushCart,loadSocial,pollSocial,actionsCount,expireSocial} from "./flows.js";
-import {applyLook} from "./theme.js";
+import {state,go,uiGet,uiSet,answer,needLogin} from "./state.js";
+import { navigation as NAV, visit } from "./state/navigation.js"
+import { usePageView } from "./shell/usePageView.js"
+import { useWarehouse } from "./shell/useWarehouse.js"
+import { actionsCount } from "./services/sharing.js"
+import {version} from "../package.json";
+import {startUpdateChecks, stopUpdateChecks, updateState} from "./appUpdater.js";
 import QuickSearch from "./components/QuickSearch.vue";
 import SharedPart from "./components/SharedPart.vue";
-import {checkMarket,resetMarket,openMarket} from "./market.js";
-import Market from "./pages/Market.vue";
-import Assistant from "./pages/Assistant.vue";
-import Home from "./pages/Home.vue";
-import Browse from "./pages/Browse.vue";
-import Search from "./pages/Search.vue";
-import Intake from "./pages/Intake.vue";
-import Outbound from "./pages/Outbound.vue";
-import BomLists from "./pages/BomLists.vue";
-import LowStock from "./pages/LowStock.vue";
-import Brands from "./pages/Brands.vue";
-import Purchase from "./pages/Purchase.vue";
-import Ledger from "./pages/Ledger.vue";
-import Friends from "./pages/Friends.vue";
+import { openMarket } from "./market.js"
+import { PAGES } from "./shell/pages.js"
 import RecentOps from "./components/RecentOps.vue";
 import Settings from "./components/Settings.vue";
 import Account from "./components/Account.vue";
 import Modal, {topDialog, trapTab} from "./components/Modal.vue";
-const PAGES={market:Market,assistant:Assistant,home:Home,browse:Browse,search:Search,intake:Intake,outbound:Outbound,boms:BomLists,lowstock:LowStock,brands:Brands,purchase:Purchase,ledger:Ledger,friends:Friends};
-const NAV=[
-  ["仓库",[["home","工作台","workspace"],["browse","元件库存","grid"],["intake","入库","box-in"],["lowstock","补货提醒","alert"],["ledger","出入账本","receipt"]]],
-  ["项目",[["boms","BOM 项目","folder"],["outbound","核料出库","box-out"],["purchase","采购与收货","cart"],["market","立创领券","ticket"],["assistant","备料助手","spark"]]],
-  ["协作与资料",[["friends","好友共享","people"],["brands","品牌库","tag"]]]
-];
-const collapsed=ref(uiGet("sidebar_collapsed")==="1"), width=ref(Number(uiGet("sidebar_width"))||190);
-const input=ref(), mobile=ref(false), rail=ref(), menu=ref(), pageView=ref();
+const {opening,reconnecting,restoreError,tryAgain,chooseAnother,loadSettings} = useWarehouse()
+const collapsed=ref(uiGet("sidebar_collapsed")==="1"), width=ref(Number(uiGet("sidebar_width"))||190), resizing=ref(false);
+const input=ref(), mobile=ref(false), rail=ref(), menu=ref();
+const {pageView,topName} = usePageView(mobile)
 const drawerMoved=ref(false);
 const compactScreen=window.matchMedia("(max-width: 880px)");
-const reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
 const narrow=ref(compactScreen.matches);
-let routeEffect, endResize;
+let endResize;
 function screenChanged(){
  narrow.value=compactScreen.matches;
  drawerMoved.value=false;
@@ -69,7 +54,6 @@ function openConnection(){
  else needLogin("friends",!!state.user);
 }
 const badges=computed(()=>({market:state.marketCount,lowstock:state.lowCount,purchase:state.cart.length,friends:count.value}));
-const topName=computed(()=>NAV.flatMap(x=>x[1]).find(n=>n[0]===state.page)?.[1]||"全库搜索");
 function toggle(){
  if(narrow.value){drawerMoved.value=true;mobile.value=!mobile.value;return}
  collapsed.value=!collapsed.value;
@@ -78,11 +62,13 @@ function toggle(){
 function resize(e){
  if(collapsed.value||narrow.value||e.button!==0)return;
  endResize?.();
+ resizing.value=true;
  const move=ev=>width.value=Math.max(187,Math.min(300,ev.clientX));
  endResize=()=>{
   window.removeEventListener("pointermove",move);
   for(const name of ["pointerup","pointercancel","blur"])window.removeEventListener(name,endResize);
   endResize=null;
+  resizing.value=false;
   uiSet("sidebar_width",width.value);
  };
  window.addEventListener("pointermove",move);
@@ -108,10 +94,7 @@ function railKey(e){
 }
 function nav(page){
  mobile.value=false;
- if(page==="friends")go(page,{friendsTab:"find",friendsQuery:"",borrowItem:null,borrowBinding:null,friendSource:""});
- else if(page==="browse")inventory();
- else if(page==="market")openMarket();
- else go(page);
+ visit(page);
 }
 function alerts(){
  const other=state.inbox?.friends?.some(f=>f.state==="pending"&&f.created_by!==state.user?.id);
@@ -136,162 +119,30 @@ function key(e){
  if(k===",")state.settingsOpen=true;
  else nextTick(()=>input.value?.focus());
 }
-async function loadSettings(){
- try{ state.settings=(await get("/api/settings")).settings; applyLook(state.settings) }catch{}
-}
-async function low(){
- try{state.lowCount=(await get("/api/lowstock",null,{quiet:true})).items.length}catch{}
-}
-const opening=ref(true),reconnecting=ref(false),restoreError=ref("");
-let retryTimer, retryDelay=4000;
-function stopReconnect(){
- clearTimeout(retryTimer);
- reconnecting.value=false;
-}
-async function readDevice(){
- const pv=state.profileVersion;
- try{
-  const d=await social("device",{},{quiet:true});
-  if(pv!==state.profileVersion)return;
-  state.device=d;
-  if(d.setup&&DESKTOP&&!state.user)syncPaired();
-  return d;
- }catch{return null}
-}
-function tryAgain(){
- if(!reconnecting.value || state.resuming || state.user || state.authOpen || document.hidden)return;
- restore();
-}
-async function restore(){
- const pv=state.profileVersion, original=state.device;
- if(!original?.saved||state.user||state.authOpen||state.resuming)return;
- clearTimeout(retryTimer);
- state.resuming=true;
- try{
-  const res=await social("resume",{},{quiet:true});
-  if(pv!==state.profileVersion||state.user||state.authOpen)return;
-  if(!!res.user.primary!==original.savedPrimary)throw Error("本机登录账号已更改，请重新选择仓库");
-  stopReconnect();
-  if(res.user.primary){
-   // 站主始终使用同一份本机数据。后台重连不重置表单和采购草稿。
-   state.session=res.session;state.user=res.user;
-   loadSocial(true).catch(()=>{});
-  }else{
-   // 好友使用独立仓库。身份确认前不挂载游客页面，也不把旧仓库的请求带入新账号。
-   setProfile(res);
-  }
- }catch(e){
-  if(pv!==state.profileVersion||state.user||state.authOpen)return;
-  const d=await readDevice();
-  if(pv!==state.profileVersion||state.user||state.authOpen)return;
-  if(d&&(!d.saved||d.savedPrimary!==original.savedPrimary)){
-   stopReconnect();
-   if(opening.value)enterWarehouse();
-   state.resuming=false;
-   needLogin("home");toast(e.message,"error");
-   return;
-  }
-  if(!reconnecting.value&&!opening.value)toast("本机仓库可继续使用，联网后将自动重连。");
-  reconnecting.value=true;
-  restoreError.value=e.message;
-  retryTimer=setTimeout(tryAgain,retryDelay);
-  retryDelay=Math.min(60000,retryDelay*2);
- }finally{state.resuming=false}
-}
-function chooseAnother(login){
- if(state.resuming)return;
- stopReconnect();
- enterWarehouse();
- if(login)needLogin("home");
-}
-watch(()=>state.authOpen,opened=>{
- if(!opened&&reconnecting.value&&!state.user)tryAgain();
-});
-watch(()=>state.device?.saved,saved=>{if(saved===false)stopReconnect()});
-async function start(){
- const d=await readDevice();
- if(!d?.saved||d.savedPrimary)enterWarehouse();
- else loadSettings();
- if(d?.saved)restore();
-}
-let pairedRun=0;
-async function syncPaired(){
- if(!DESKTOP||!state.device?.setup||state.user)return
- const seq=++pairedRun, device=state.device
- try{
-  const cloud=await social("paired_sync",{},{quiet:true})
-  if(device===state.device&&!state.user&&seq===pairedRun)device.cloud=cloud
- }catch{
-  if(device===state.device&&!state.user&&seq===pairedRun)device.cloud={...device.cloud,offline:true}
- }
-}
-function enterWarehouse(){
- opening.value=false;mobile.value=false;
- resetMarket();checkMarket(true);low();
- loadSettings();loadCart();
- if(state.user)loadSocial(true).catch(()=>{});
-}
-watch(()=>state.profileVersion,()=>{
- stopReconnect();
- readDevice();
- enterWarehouse();
-});
-let shareTimer,marketTimer;
 function marketJump(){openMarket(state.marketNotice?.tab||"matches")}
-watch(()=>[state.cartVersion,state.dataVersion],()=>{if(opening.value)return;clearTimeout(marketTimer);marketTimer=setTimeout(()=>checkMarket(true),3500)});
-watch(()=>state.dataVersion,()=>{
- if(opening.value)return;
- low();clearTimeout(shareTimer);
- if(state.user&&!state.user.offline&&state.inbox?.catalog?.local){
-   const pv=state.profileVersion;
-   shareTimer=setTimeout(()=>{if(state.profileVersion===pv)loadSocial(true).catch(()=>{})},350);
- }else if(!state.user&&state.device?.setup&&state.device.cloud?.enabled)shareTimer=setTimeout(syncPaired,350)
-});
-function stopRouteEffect(){routeEffect?.cancel();routeEffect=null}
-watch(()=>state.page,async(next,prev)=>{
- if(prev==="purchase")flushCart();
- mobile.value=false;
- stopRouteEffect();
- window.scrollTo(0,0);
- await nextTick();
- if(next!==state.page||reducedMotion.matches||!pageView.value)return;
- // 只淡入当前内容。缓存实例不销毁，离开的页面也不会残留在命中区域。
- routeEffect=pageView.value.animate([{opacity:.8},{opacity:1}],{duration:125,easing:"ease-out"});
-});
 function warn(e){if(state.cartDirty){e.preventDefault();e.returnValue=""}}
-function visible(){
- if(document.hidden)return;
- tryAgain();
- if(opening.value)return;
- expireSocial();checkMarket();
- if(state.user&&!state.user.offline)loadSocial(true).catch(()=>{});
-}
-let interval,cloudInterval,cloudTicks=0;
-function pollCloud(){
- cloudTicks++;
- if(document.hidden&&cloudTicks%4)return
- if(state.user)pollSocial();
- else if(state.device?.setup&&cloudTicks%4===0)syncPaired();
-}
+
 onMounted(()=>{
+ startUpdateChecks();
  document.addEventListener("pointerdown",dismissNotice,true);
  document.addEventListener("keydown",dismissNotice,true);
  compactScreen.addEventListener("change",screenChanged);
- reducedMotion.addEventListener("change",stopRouteEffect);
- start();window.addEventListener("online",tryAgain);window.addEventListener("tp-market-open",marketJump);window.addEventListener("focus",visible);document.addEventListener("visibilitychange",visible);window.addEventListener("keydown",key);window.addEventListener("beforeunload",warn);
+ window.addEventListener("tp-market-open",marketJump);
  window.addEventListener("tp-share-open",alerts);
- interval=setInterval(()=>{if(!opening.value)checkMarket()},60000);
- cloudInterval=setInterval(pollCloud,8000);
+ window.addEventListener("keydown",key);
+ window.addEventListener("beforeunload",warn);
 });
 onBeforeUnmount(()=>{
+ stopUpdateChecks();
  document.removeEventListener("pointerdown",dismissNotice,true);
  document.removeEventListener("keydown",dismissNotice,true);
  compactScreen.removeEventListener("change",screenChanged);
- reducedMotion.removeEventListener("change",stopRouteEffect);
- stopRouteEffect();endResize?.();
+ window.removeEventListener("tp-market-open",marketJump);
+ window.removeEventListener("tp-share-open",alerts);
+ window.removeEventListener("keydown",key);
+ window.removeEventListener("beforeunload",warn);
+ endResize?.();
 });
-onBeforeUnmount(()=>{stopReconnect();window.removeEventListener("online",tryAgain);clearInterval(cloudInterval);window.removeEventListener("tp-share-open",alerts)});
-onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus",visible);window.removeEventListener("tp-market-open",marketJump);clearInterval(interval);clearTimeout(shareTimer);document.removeEventListener("visibilitychange",visible);window.removeEventListener("keydown",key);window.removeEventListener("beforeunload",warn)});
 </script>
 <template>
   <div v-if="opening" class="restore-screen">
@@ -307,7 +158,7 @@ onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus
     </section>
   </div>
   <div v-else class="desk" :inert="!!topDialog" :style="{'--rail-size':(collapsed?68:width)+'px'}"
-    :class="{compact:collapsed,'mobile-open':mobile,'drawer-moved':drawerMoved}">
+    :class="{compact:collapsed,'mobile-open':mobile,'drawer-moved':drawerMoved,resizing}">
     <button class="shade" type="button" aria-label="收起导航" tabindex="-1" :inert="!mobile" @click="mobile=false"></button>
     <aside ref="rail" id="workspace-nav" class="rail" aria-label="工作区导航" :inert="narrow&&!mobile"
       :role="mobile?'dialog':undefined" :aria-modal="mobile||undefined" @keydown="railKey">
@@ -328,7 +179,9 @@ onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus
       </div>
       <nav class="nav-end">
         <button aria-label="最近操作" title="最近操作" @click="state.recentOpen=true;mobile=false"><svg class="ic"><use href="#i-undo"/></svg><span>最近操作</span></button>
-        <button aria-label="设置" title="设置 (Ctrl + ,)" aria-keyshortcuts="Control+, Meta+," @click="state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>5.2.6</small></button>
+        <button aria-label="设置" :title="updateState.available?'有新版本，查看更新':'设置 (Ctrl + ,)'" aria-keyshortcuts="Control+, Meta+,"
+          :class="{'update-ready':updateState.available}" :aria-description="updateState.available?'有新版本可用':undefined"
+          @click="state.settingsTab=updateState.available?'about':'path';state.settingsOpen=true;mobile=false"><svg class="ic"><use href="#i-sliders"/></svg><span>设置</span><small>{{version}}</small></button>
       </nav>
       <div class="rail-drag" @pointerdown="resize" title="拖动或用左右方向键调整导航宽度" tabindex="0" role="separator"
         aria-label="导航宽度" aria-orientation="vertical" aria-valuemin="187" aria-valuemax="300" :aria-valuenow="width"></div>
@@ -345,7 +198,7 @@ onBeforeUnmount(()=>{clearTimeout(marketTimer);window.removeEventListener("focus
         <button class="account" :disabled="state.resuming" :aria-label="state.user?'我的账号':'登录 / 注册'" @click="needLogin('home')"><span class="avatar">{{state.user?.display?.[0]||"客"}}</span><span>{{state.user?.display||"登录 / 注册"}}</span><svg class="ic ic-sm"><use href="#i-chevron-down"/></svg></button>
       </header>
       <main class="page" ref="pageView" :key="state.profileVersion" :aria-label="topName">
-        <KeepAlive :exclude="['Search']"><component :is="PAGES[state.page]||Home" :key="state.page"/></KeepAlive>
+        <KeepAlive :exclude="['Search']"><component :is="PAGES[state.page]" :key="state.page"/></KeepAlive>
       </main>
     </div>
   </div>

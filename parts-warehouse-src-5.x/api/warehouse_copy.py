@@ -32,7 +32,10 @@ def _boms(root):
 
 def has_activity(root):
     """已有业务记录的仓库用数据包核对合并，不按新仓库处理。"""
+    from warehouse.workflow_ports import TuangPartsHost
     state = workspace.read(root)
+    if TuangPartsHost(root).load_orders()["orders"]:
+        return True
     history = Path(ledger.path(root))
     return (history.is_file() and history.stat().st_size > 0) or any(
         state.get(key) for key in ("holds", "outbox", "shares", "remaining", "projectBatches",

@@ -1,15 +1,38 @@
 /* 状态和命中区域立即切换。短过渡只用于说明新的选中项、遮罩和浮层。 */
 :root {
-  --tp-ease-out: cubic-bezier(.2,.78,.28,1);
-  --tp-quick: 115ms;
+  --tp-ease-out: cubic-bezier(.16, 1, .3, 1);
+  --tp-ease-in-out: cubic-bezier(.4, 0, .2, 1);
+  --tp-quick: 130ms;
+  --tp-medium: 190ms;
 }
 html:has(.modal-mask, .mobile-open) { overflow: hidden; }
-.rail nav button, .rail nav button em, .settings-rail .tab2 {
+@media (min-width: 881px) {
+  .desk:not(.resizing) .rail { transition: width var(--tp-medium) var(--tp-ease-out); }
+  .desk:not(.resizing) .workspace { transition: margin-left var(--tp-medium) var(--tp-ease-out); }
+  .desk.resizing { user-select: none; cursor: col-resize; }
+}
+.rail nav button {
+  position: relative;
+  transition: background-color var(--tp-quick) ease-out, color var(--tp-quick) ease-out, transform var(--tp-quick) var(--tp-ease-out);
+}
+.rail nav button.chosen::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 2px 2px 0;
+  background: currentColor;
+  pointer-events: none;
+}
+.rail nav button em, .preference-nav button {
   transition: background-color var(--tp-quick) ease-out, color var(--tp-quick) ease-out;
 }
 .rail-drag { touch-action: none; }
 .rail-drag:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* 蒙层跟随最后一个弹窗淡出，离开的表单和按钮立即卸载。 */
+/* 蒙层跟随最后一个弹窗淡入淡出，离开的表单和按钮立即卸载。 */
 #app::after {
   content: "";
   position: fixed;
@@ -18,30 +41,55 @@ html:has(.modal-mask, .mobile-open) { overflow: hidden; }
   background: #0e1c3950;
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--tp-quick) ease-out;
+  transition: opacity 150ms var(--tp-ease-out);
 }
-body:has(.modal-mask) #app::after { opacity: 1; }
+body:has(.modal-mask) #app::after {
+  opacity: 1;
+  backdrop-filter: blur(2px);
+}
 body > .modal-mask { animation: none; backdrop-filter: none; background: transparent; }
 body > .modal-mask ~ .modal-mask { background: #0e1c3938; }
 .modal-mask[inert] { pointer-events: none; }
 .modal-mask .modal {
-  animation: tp-surface 155ms var(--tp-ease-out);
+  animation: tp-modal-in 185ms var(--tp-ease-out);
   overscroll-behavior: contain;
 }
-.modal:has(.confirm-text) { animation-duration: 120ms; }
+.modal:has(.confirm-text) { animation-duration: 135ms; }
 .modal .confirm-text { white-space: pre-line; }
-.omnibox .matches, .deal-alert { animation: tp-surface var(--tp-quick) var(--tp-ease-out); }
+.omnibox .matches, .deal-alert { animation: tp-popover-in 145ms var(--tp-ease-out); }
 #app .toast.show {
   width: max-content;
-  transition: transform 145ms var(--tp-ease-out), opacity var(--tp-quick) linear;
+  transition: transform 180ms var(--tp-ease-out), opacity 140ms ease-out;
 }
-#app .toast.toast-fade-enter-from, #app .toast.toast-fade-leave-to {
-  transform: translate(-50%, 5px);
+#app .toast.toast-fade-enter-from {
+  transform: translate(-50%, 10px) scale(.96);
   opacity: 0;
 }
-@keyframes tp-surface {
-  from { opacity: .5; transform: translateY(4px) }
-  to { opacity: 1; transform: translateY(0) }
+#app .toast.toast-fade-leave-to {
+  transform: translate(-50%, 6px) scale(.98);
+  opacity: 0;
+}
+.card, .voucher, .metrics button, .quick > button, .pick-list > button, .plan-entry {
+  transition: background-color var(--tp-quick) ease-out, border-color var(--tp-quick) ease-out, box-shadow var(--tp-quick) ease-out, color var(--tp-quick) ease-out;
+}
+.estimate-toggle .ic { transition: transform var(--tp-quick) var(--tp-ease-out); }
+details[open] > :not(summary) { animation: tp-reveal 140ms var(--tp-ease-out); }
+[aria-busy="true"] p[role="status"] { animation: tp-pulse 1.4s ease-in-out infinite; }
+@keyframes tp-modal-in {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes tp-popover-in {
+  from { opacity: 0; transform: translateY(6px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes tp-reveal {
+  from { opacity: 0.45; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes tp-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
 }
 @media (max-width: 880px) {
   .desk .rail {
@@ -77,10 +125,7 @@ body > .modal-mask ~ .modal-mask { background: #0e1c3938; }
   .mobile-open .shade { opacity: 1; pointer-events: auto; }
   .mobile-open .nav-body { overscroll-behavior: contain; }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .desk .rail, .desk .shade, .rail nav button, .rail nav button em, .settings-rail .tab2,
-  #app::after, .modal-mask, .modal-mask .modal, .omnibox .matches, .deal-alert, #app .toast.show {
-    animation: none;
-    transition: none;
-  }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

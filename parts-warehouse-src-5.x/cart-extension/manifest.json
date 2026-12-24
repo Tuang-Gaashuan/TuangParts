@@ -1,16 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "TuangParts 购物车核价",
-  "description": "点击扩展时，将立创商城购物车中已勾选商品的编码、数量和券前小计保存到本机。",
-  "version": "1.0.0",
+  "name": "TuangParts 立创核价与持券",
+  "description": "点击扩展时，保存立创商城已选商品的券前小计或当前页可识别的个人品牌券，回到 TuangParts 核对。",
+  "version": "1.1.0",
   "permissions": ["downloads"],
   "action": {
-    "default_title": "读取已勾选的立创商品",
+    "default_title": "读取立创已选商品或本页持券",
     "default_popup": "popup.html"
   },
   "content_scripts": [{
     "matches": ["https://cart.szlcsc.com/cart/display.html*"],
     "js": ["reader.js"],
+    "run_at": "document_idle"
+  }, {
+    "matches": ["https://member.szlcsc.com/member/couponList.html*", "https://www.szlcsc.com/huodong.html*"],
+    "js": ["wallet.js"],
     "run_at": "document_idle"
   }],
   "content_security_policy": {

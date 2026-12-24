@@ -3,7 +3,6 @@
 import os
 import shutil
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -37,6 +36,10 @@ def get_settings():
 
 @bp.post("/api/settings")
 def post_settings():
+    if "auto_update" in body() and type(body()["auto_update"]) is not bool:
+        return fail("更新偏好必须是开启或关闭")
+    if "studio_dir" in body():
+        return fail("请在工作台设置中测试连接后保存目录")
     if g.get("social") and "data_dir" in body():
         return fail("请先退出账号，再变更仓库根目录")
     if "data_dir" in body():
@@ -58,11 +61,13 @@ def upload_background():
     f = request.files.get("file")
     if not f:
         return fail("没有收到图片")
-    rel = f"backgrounds/{int(time.time())}-{config.safe_filename(os.path.basename(f.filename or 'bg.png'))}"
+    rel = f"backgrounds/{time.time_ns()}-{config.safe_filename(os.path.basename(f.filename or 'bg.png'))}"
     target = Path(g.base_root) / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     f.save(str(target))
-    settings_mod.save_settings(str(app_dir()), {"background": rel})
+    # 新版设置会把背景路径和字体、配色一起保存。保留旧版即传即用的行为。
+    if request.form.get("defer") != "1":
+        settings_mod.save_settings(str(app_dir()), {"background": rel})
     return ok(background=rel)
 
 
@@ -152,7 +157,8 @@ def data_clear():
     victims = [Path(tables.path(d, sub)) for sub in tables.physical_subs() + [UNCAT]]
     victims += [d / ledger.NAME]
     if scope == "all":
-        victims += [d / "workspace.json"]
+        from warehouse import transaction
+        victims += [d / transaction.STATE, d / transaction.WORKFLOW_ORDERS]
         victims += [Path(x["_path"]) for x in bom_lists._all_xlsx(c.data_dir)]
         victims += [d / bom_lists.LEGACY_NAME, d / "品牌库.xlsx"]
         victims += [x for x in (d / "采购清单").glob("采购清单-*") if x.suffix in (".txt", ".json")]
@@ -174,7 +180,7 @@ def data_clear():
 # ── 更新 ──
 @bp.get("/api/update")
 def update_info():
-    return ok(version=app_version.VERSION, folder_build=bool(getattr(sys,"frozen",False) and (app_dir() / "_internal").is_dir()), **updater.info(app_dir()))
+    return ok(version=app_version.VERSION, automatic=ctx().settings["auto_update"] is True, **updater.info(app_dir()))
 
 
 @bp.get("/api/update/latest")
@@ -182,27 +188,41 @@ def update_latest():
     return ok(**app_version.check_latest_release())
 
 
+def _desktop_update():
+    if request.environ.get("tuangparts.desktop") is not True:
+        raise ValueError("请在 TuangParts 桌面版操作更新")
+
+
+@bp.post("/api/update/download")
+def update_download():
+    _desktop_update()
+    return ok(package=updater.fetch(app_dir(), body().get("version")))
+
+
+@bp.get("/api/update/progress")
+def update_progress():
+    _desktop_update()
+    return ok(**updater.progress())
+
+
+@bp.post("/api/update/cancel")
+def update_cancel():
+    _desktop_update()
+    updater.cancel()
+    return ok()
+
+
 @bp.post("/api/update/apply")
 def update_apply():
-    """用本地文件原地更新：便携版换 exe，安装版静默跑新安装包；随后程序退出。"""
-    src = Path(str(body().get("path") or "").strip().strip('"'))
-    if not src.is_file():
-        return fail(f"文件不存在：{src}")
-    info = updater.info(app_dir())
-    if getattr(sys,"frozen",False) and (app_dir() / "_internal").is_dir():
-        return fail("目录版请整体更新程序文件，保留数据与配置，不能只替换 exe")
-    if info["mode"] == "source":
-        return fail("源码模式不支持自更新")
-    if info["mode"] == "installed":
-        if "setup" not in src.name.lower():
-            return fail("安装版请选择新的安装包（文件名含 Setup 的 .exe）")
-        res = updater.schedule_setup(Path(info["exe"]), src, Path(info["dir"]), os.getpid())
-    else:
-        res = updater.schedule_replace(Path(info["exe"]), src, os.getpid())
-    if not res.get("ok"):
-        return fail(res.get("error") or res.get("message") or "更新失败")
-    threading.Thread(target=lambda: (time.sleep(0.8), os._exit(0)), daemon=True).start()
-    return ok(mode=res.get("mode"), message="程序即将退出完成替换，随后请重新打开 TuangParts")
+    _desktop_update()
+    return ok(action=updater.apply(app_dir(), body().get("version")))
+
+
+@bp.post("/api/update/releases")
+def update_releases():
+    _desktop_update()
+    os.startfile(app_version.RELEASE_PAGE)
+    return ok()
 
 
 @bp.post("/api/open")
